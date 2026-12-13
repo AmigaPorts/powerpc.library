@@ -232,22 +232,49 @@ void L_RemTask(REGARG(struct Task *task, "a1"), REGARG(struct ExecBase *SysBase,
 
     APTR (*RemTask_ptr)(REGARG(struct Task *, "a1"), REGARG(struct ExecBase *, "a6")) = PowerPCBase->pp_OldRemTask;
 
+    /* RemTask(NULL) removes the caller; the helper list stores real pointers */
+    struct Task *victim = task ? task : SysBase->ThisTask;
+    struct ExitHelperNode *ehn;
+
     commonRemTask(task, 0, SysBase);
 
-    RemTask_ptr(task, SysBase);
+    /*
+        The task leaves for good now: its exit helper (if any) is either behind
+        it already or will never run, so it can go to the trashcan for reuse.
+    */
+    Forbid();
+    for (ehn = (struct ExitHelperNode *)PowerPCBase->pp_HelperCodeRunning.mlh_Head;
+         ehn->ehn_Node.mln_Succ != NULL;
+         ehn = (struct ExitHelperNode *)ehn->ehn_Node.mln_Succ)
+    {
+        if (ehn->ehn_Task == victim)
+        {
+            Remove((struct Node *)&ehn->ehn_Node);
+            AddTail((struct List *)&PowerPCBase->pp_HelperCodeTrashcan, (struct Node *)&ehn->ehn_Node);
+            break;
+        }
+    }
+    Permit();
+
+    RemTask_ptr(task, SysBase);     /* the original argument, NULL stays NULL */
 }
 
-void commonRemTaskTrampoline(REGARG(struct ExitHelperNode *ehn, "a0"), REGARG(struct Task* task, "a1"), REGARG(ULONG flag, "d0"), REGARG(struct ExecBase* SysBase, "a6"))
+/* This is the task finalizer which attempts to destroy mirror task if such exists */
+void commonRemTaskTrampoline(REGARG(struct ExitHelperNode *ehn, "a0"))
 {
-    /* 
-        Trampoline to put the ExitHelperNode on the trashcan list for helper code - it will be removed 
-        at some point by powerpc.library's process
-    */
-    struct PrivatePPCBase* PowerPCBase = *(struct PrivatePPCBase**)GLOBAL_PPCBASE;
-    Forbid();
-    AddHead(&PowerPCBase->pp_HelperCodeTrashcan, ehn);
-    Permit();
-    commonRemTask(task, 0, SysBase);
+    struct ExecBase *SysBase = *(struct ExecBase **)4UL;
+
+    (void)ehn;      /* registered in L_AddTask, retired in L_RemTask */
+
+    commonRemTask(NULL, 0, SysBase);
+}
+
+void finalizer()
+{
+    struct ExecBase *SysBase = *(struct ExecBase **)4UL;
+    struct Task *task = FindTask(NULL);
+
+    L_RemTask(task, SysBase);
 }
 
 APTR L_AddTask(REGARG(struct Task *task, "a1"), REGARG(APTR initialPC, "a2"), REGARG(APTR finalPC, "a3"), REGARG(struct ExecBase *SysBase, "a6"))
@@ -262,12 +289,19 @@ APTR L_AddTask(REGARG(struct Task *task, "a1"), REGARG(APTR initialPC, "a2"), RE
         /* No finalPC defined? Use L_RemTask directly */
         if (!(finalPC))
         {
-            finalPC = (APTR)&L_RemTask;
+            finalPC = (APTR)&finalizer;
         }
         else
         {
-            /* AddTask had non-NULL finalPC. Create trampoline code. */
-            struct ExitHelperNode *ehn = AllocVec(sizeof(struct ExitHelperNode), MEMF_PUBLIC);
+            /* Create trampoline code. */
+            Forbid();
+            struct ExitHelperNode *ehn = (struct ExitHelperNode *)RemHead(&PowerPCBase->pp_HelperCodeTrashcan);
+            Permit();
+
+            /* Trashcan had no trampoline to use, allocate it now */
+            if (ehn == NULL) {
+                ehn = AllocVec(sizeof(struct ExitHelperNode), MEMF_PUBLIC);
+            }
 
             if (ehn != NULL)
             {
@@ -291,18 +325,39 @@ APTR L_AddTask(REGARG(struct Task *task, "a1"), REGARG(APTR initialPC, "a2"), RE
                 ehn->ehn_Code[i++] = 0x4cdf;
                 ehn->ehn_Code[i++] = 0x7fff;
 
-                // move.l finalPC, -(a7)
-                ehn->ehn_Code[i++] = 0x2f39;
+                // jmp finalPC
+                ehn->ehn_Code[i++] = 0x4ef9;
                 ehn->ehn_Code[i++] = ((ULONG)finalPC) >> 16;
                 ehn->ehn_Code[i++] = ((ULONG)finalPC) & 0xffff;
-                
-                // rts
-                ehn->ehn_Code[i++] = 0x4e75;
 
                 // We have generated code - clear instruction cache now!
                 CacheClearE(0, 0xffffffff, CACRF_ClearI);
 
+                /*
+                    Registered before the task exists: a new task may run, and
+                    even end, before AddTask returns, and a process removed from
+                    outside (RemTask(other)) never runs its finalPC but must
+                    still return the helper.
+                */
+                ehn->ehn_Task = task;
+                Forbid();
+                AddHead((struct List *)&PowerPCBase->pp_HelperCodeRunning, (struct Node *)&ehn->ehn_Node);
+                Permit();
+
                 finalPC = (APTR)&ehn->ehn_Code[0];
+
+                APTR result = AddTask_ptr(task, initialPC, finalPC, SysBase);
+
+                if (result == NULL)
+                {
+                    /* AddTask failed: the task never runs, the helper is free again */
+                    Forbid();
+                    Remove((struct Node *)&ehn->ehn_Node);
+                    AddHead((struct List *)&PowerPCBase->pp_HelperCodeTrashcan, (struct Node *)&ehn->ehn_Node);
+                    Permit();
+                }
+
+                return result;
             }
         }
     }
@@ -360,6 +415,7 @@ void powerpc_proc()
 
     /* Trashcan for helper code */
     NewMinList(&PowerPCBase->pp_HelperCodeTrashcan);
+    NewMinList(&PowerPCBase->pp_HelperCodeRunning);
 
     /* Put PowerPCBase at high memory location - this is not clean */
     *(struct PrivatePPCBase **)GLOBAL_PPCBASE = PowerPCBase;
@@ -411,15 +467,6 @@ void powerpc_proc()
     {
         WaitPort(masterPort);
         struct MsgFrame *msgFrame;
-        struct ExitHelperNode *ehn;
-
-        /* Check if trashcan for helpers has items, if yes, delete them now */
-        Forbid();
-        while((ehn = (struct ExitHelperNode*)RemHead(&PowerPCBase->pp_HelperCodeTrashcan)) != NULL)
-        {
-            FreeVec(ehn);
-        }
-        Permit();
 
         while ((msgFrame = (struct MsgFrame*)GetMsg(masterPort)) != NULL)
         {

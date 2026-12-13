@@ -41,6 +41,7 @@ struct PrivatePPCBase {
     APTR                pp_OldLoadSeg;
     APTR                pp_OldNewLoadSeg;
 
+    struct MinList      pp_HelperCodeRunning;
     struct MinList      pp_HelperCodeTrashcan;
 
     /* main process */

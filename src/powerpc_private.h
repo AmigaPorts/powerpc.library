@@ -11,6 +11,7 @@
 #define _POWERPC_PRIVATE_H
 
 #include <exec/nodes.h>
+#include <exec/tasks.h>
 #include <common/compiler.h>
 
 void kprintf(REGARG(const char * msg, "a0"), REGARG(void * args, "a1"));
@@ -28,6 +29,7 @@ void kprintf(REGARG(const char * msg, "a0"), REGARG(void * args, "a1"));
 
 struct ExitHelperNode {
     struct MinNode  ehn_Node;
+    struct Task *   ehn_Task;
     UWORD           ehn_Code[32];
 };
 

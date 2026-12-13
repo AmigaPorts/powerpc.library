@@ -100,6 +100,16 @@ void commonRemTask(REGARG(struct Task* myTask, "a1"), REGARG(ULONG flag, "d0"), 
                 myFrame->mf_PPCTask = found->mt_PPCTask;
                 SendMsgFrame(PowerPCBase, myFrame);
             }
+            /*
+                The mirror port belongs to myTask. DeleteMsgPort frees mp_SigBit in
+                the CALLER's tc_SigAlloc, which is wrong when another task removes
+                myTask (RemTask(other)): that task would lose a signal it may be
+                using. FreeSignal(-1) is a no-op.
+            */
+            if (myTask != SysBase->ThisTask)
+            {
+                found->mt_Port->mp_SigBit = -1;
+            }
             DeleteMsgPort(found->mt_Port);
             FreeVec(found);
         }
