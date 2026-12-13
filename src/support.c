@@ -50,12 +50,10 @@ void commonRemTask(REGARG(struct Task* myTask, "a1"), REGARG(ULONG flag, "d0"), 
 
     if (myTask->tc_Node.ln_Type == NT_PROCESS)
     {
-        Forbid();
-        struct PrivatePPCBase* PowerPCBase = (struct PrivatePPCBase*)FindName(&SysBase->LibList, "powerpc.library");
+        struct PrivatePPCBase* PowerPCBase = *(struct PrivatePPCBase**)GLOBAL_PPCBASE;
         struct MirrorTask* currMir;
         struct MirrorTask* nxtMir;
         struct MirrorTask* found = NULL;
-        Permit();
 
         /*
          * M7: THE ENTRY IS FOUND AND TAKEN OFF IN ONE FORBID SECTION, and what
