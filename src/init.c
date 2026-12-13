@@ -80,6 +80,18 @@ struct Library * L_Open(REGARG(struct PPCBase * PowerPCBase, "a6"))
 
 BPTR L_Expunge(REGARG(struct PPCBase * PowerPCBase, "a6"))
 {
+    struct PrivatePPCBase *PrivPPCBase = (struct PrivatePPCBase*)PowerPCBase;
+    struct ExecBase *SysBase = PowerPCBase->PPC_SysLib;
+    struct ExitHelperNode *ehn = NULL;
+
+    /* Check if trashcan for helpers has items, if yes, delete them now */
+    Forbid();
+    while((ehn = (struct ExitHelperNode*)RemHead(&PrivPPCBase->pp_HelperCodeTrashcan)) != NULL)
+    {
+        FreeVec(ehn);
+    }
+    Permit();
+
     /* We cannot expunge, delete the DELEXP flag and return 0 */
     PowerPCBase->PPC_LibNode.lib_Flags &= ~LIBF_DELEXP;
     return 0;
