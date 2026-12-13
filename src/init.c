@@ -338,7 +338,6 @@ APTR Init(REGARG(struct ExecBase *SysBase, "a6"))
         PPCBase->pp_MirrorList.mlh_Head     = (struct MinNode*)&PPCBase->pp_MirrorList.mlh_Tail;
         PPCBase->pp_MirrorList.mlh_TailPred = (struct MinNode*)&PPCBase->pp_MirrorList.mlh_Head;
 
-
         struct Interrupt * inter = AllocMem(sizeof(struct Interrupt), MEMF_CLEAR);
         inter->is_Data = PPCBase;
         inter->is_Code = trampoline;
@@ -346,54 +345,7 @@ APTR Init(REGARG(struct ExecBase *SysBase, "a6"))
         inter->is_Node.ln_Name = "PowerPC Interrupt";
 
         AddIntServer(INTB_PORTS, inter);
-#if 0
-        PPCBase->pp_WaitingTask = SysBase->ThisTask;
-        PPCBase->pp_WaitingTaskBit = SIGB_SINGLE;
 
-        PPCBase->pp_iFrame = AllocMem(sizeof(struct iframe), MEMF_PUBLIC);
-
-        /*
-            Initialize PowerPC side now, based on the information we know:
-            - PPC ROM is at its high prefix address 0xfff00000
-            - PPC has started on boot from RESET vector at 0xfff00100
-            - PPC is spinning on 0xffefff80, waiting for PPCBase at that address
-            - Once PPC receives library base there, it starts its initialization,
-              patches the library functions at PPCBase and calls back sending a 
-              XMessage signalling the pp_WaitingTask with pp_WaitingTaskBit signal
-        */
-
-        bug("[PPC.m68k] Ringing on doorbell to wake up PPC...\n");
-
-        *(volatile ULONG *)0xffefff80 = (ULONG)PPCBase;
-
-        /*
-            Wait for a signal from interrupt
-        */
-        bug("[PPC.m68k] Waiting for signal from interrupt\n");
-
-        Wait(SIGF_SINGLE);
-
-        bug("[PPC.m68k] Interrupt received\n");
-
-        /*
-            Here, since the powerpc.library can come from Emu68 rom, the DOS might not be initialized yet.
-            In that case we will need to postpone this process for later
-        */
-        //start_powerpc_proc(PPCBase);
-        #endif
-        #if 0
-        PPCBase->pp_Public.PPC_DosLib = OpenLibrary("dos.library", 0);
-
-        if (PPCBase->pp_Public.PPC_DosLib == NULL) {
-            bug("[PPC.m68k] DOS library not ready yet, will finalize the setup later\n");
-        }
-
-        struct XMessage msg_cause;
-        msg_cause.id = XMSG_CAUSE;
-
-        //SendPacketMessage(PPCBase, &msg_cause);
-
-        #endif
         /*
             powerpc.library on Emu68 is in rom, SegList = 0 in that case
         */
