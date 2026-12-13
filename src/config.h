@@ -10,11 +10,12 @@
 #ifndef _CONFIG_H
 #define _CONFIG_H
 
-#define HAVE_FPU        0
-#define HAVE_ALTIVEC    0
-#define HAVE_SEGMENTS   0
-#define HAVE_BAT        0
+#define HAVE_FPU            1
+#define HAVE_ALTIVEC        0
+#define HAVE_SEGMENTS       0
+#define HAVE_BAT            0
 
-#define STARTUP_DOORBELL 0xffefff80
+#define STARTUP_DOORBELL    0xffefff80
+#define GLOBAL_PPCBASE      0xffeffffc
 
 #endif /* _CONFIG_H */

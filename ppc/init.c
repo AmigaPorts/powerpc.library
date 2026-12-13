@@ -242,7 +242,7 @@ asm volatile(
 "       .globl StoreFrame                   \n"
 "StoreFrame:                                \n"
 #if HAVE_FPU
-"       stfd    %%f0,[IF_CONTEXT_FPR](r3)   \n"
+"       stfd    %%f0,%[IF_CONTEXT_FPR](%%r3)\n"
 #endif
 "       mfsprg0 %%r0                        \n" // SRR0
 "       stwu    %%r0, 4(%%r3)               \n" 
@@ -260,10 +260,10 @@ asm volatile(
 "       stwu    %%r0, 4(%%r3)               \n"
 #if HAVE_FPU
 // TODO: store f0 first!
-"       mffs    f0                          \n" // FPSCR is stored as 64 bit!!!
-"       stfdu   f0,4(r3)                    \n" // Store and advance R3 by 4 bytes
-"       mfxer   r0                          \n" // XER
-"       stw     r0,0(r3)                    \n" // r3 points to XER
+"       mffs    %%f0                        \n" // FPSCR is stored as 64 bit!!!
+"       stfdu   %%f0,4(%%r3)                \n" // Store and advance R3 by 4 bytes
+"       mfxer   %%r0                        \n" // XER
+"       stw     %%r0,0(%%r3)                \n" // r3 points to XER
 #else
 "       mfxer   %%r0                        \n" // XER
 "       stwu    %%r0, 4(%%r3)               \n" // Store with skipping FPSCR, r3 points to XER
@@ -299,37 +299,37 @@ asm volatile(
 "       stwu    %%r30, 4(%%r3)              \n"
 "       stwu    %%r31, 4(%%r3)              \n"
 #if HAVE_FPU
-        stfdu   f1,12(r3)                    #skipped f0 (see above)
-        stfdu   f2,8(r3)
-        stfdu   f3,8(r3)
-        stfdu   f4,8(r3)
-        stfdu   f5,8(r3)
-        stfdu   f6,8(r3)
-        stfdu   f7,8(r3)
-        stfdu   f8,8(r3)
-        stfdu   f9,8(r3)
-        stfdu   f10,8(r3)
-        stfdu   f11,8(r3)
-        stfdu   f12,8(r3)
-        stfdu   f13,8(r3)
-        stfdu   f14,8(r3)
-        stfdu   f15,8(r3)
-        stfdu   f16,8(r3)
-        stfdu   f17,8(r3)
-        stfdu   f18,8(r3)
-        stfdu   f19,8(r3)
-        stfdu   f20,8(r3)
-        stfdu   f21,8(r3)
-        stfdu   f22,8(r3)
-        stfdu   f23,8(r3)
-        stfdu   f24,8(r3)
-        stfdu   f25,8(r3)
-        stfdu   f26,8(r3)
-        stfdu   f27,8(r3)
-        stfdu   f28,8(r3)
-        stfdu   f29,8(r3)
-        stfdu   f30,8(r3)
-        stfdu   f31,8(r3)
+"       stfdu   %%f1,12(%%r3)               \n" // f0 (see above)
+"       stfdu   %%f2,8(%%r3)                \n"
+"       stfdu   %%f3,8(%%r3)                \n"
+"       stfdu   %%f4,8(%%r3)                \n"
+"       stfdu   %%f5,8(%%r3)                \n"
+"       stfdu   %%f6,8(%%r3)                \n"
+"       stfdu   %%f7,8(%%r3)                \n"
+"       stfdu   %%f8,8(%%r3)                \n"
+"       stfdu   %%f9,8(%%r3)                \n"
+"       stfdu   %%f10,8(%%r3)               \n"
+"       stfdu   %%f11,8(%%r3)               \n"
+"       stfdu   %%f12,8(%%r3)               \n"
+"       stfdu   %%f13,8(%%r3)               \n"
+"       stfdu   %%f14,8(%%r3)               \n"
+"       stfdu   %%f15,8(%%r3)               \n"
+"       stfdu   %%f16,8(%%r3)               \n"
+"       stfdu   %%f17,8(%%r3)               \n"
+"       stfdu   %%f18,8(%%r3)               \n"
+"       stfdu   %%f19,8(%%r3)               \n"
+"       stfdu   %%f20,8(%%r3)               \n"
+"       stfdu   %%f21,8(%%r3)               \n"
+"       stfdu   %%f22,8(%%r3)               \n"
+"       stfdu   %%f23,8(%%r3)               \n"
+"       stfdu   %%f24,8(%%r3)               \n"
+"       stfdu   %%f25,8(%%r3)               \n"
+"       stfdu   %%f26,8(%%r3)               \n"
+"       stfdu   %%f27,8(%%r3)               \n"
+"       stfdu   %%f28,8(%%r3)               \n"
+"       stfdu   %%f29,8(%%r3)               \n"
+"       stfdu   %%f30,8(%%r3)               \n"
+"       stfdu   %%f31,8(%%r3)               \n"
 #endif
 #if HAVE_ALTIVEC
         mfsprg1 r0
@@ -542,38 +542,38 @@ asm volatile(
 "       lwzu    %%r30,4(%%r31)                      \n"
 "       lwzu    %%r0,4(%%r31)                       \n" // temp store r31 in r0
 #if HAVE_FPU
-        lfdu    f0,4(r31)
-        lfdu    f1,8(r31)
-        lfdu    f2,8(r31)
-        lfdu    f3,8(r31)
-        lfdu    f4,8(r31)
-        lfdu    f5,8(r31)
-        lfdu    f6,8(r31)
-        lfdu    f7,8(r31)
-        lfdu    f8,8(r31)
-        lfdu    f9,8(r31)
-        lfdu    f10,8(r31)
-        lfdu    f11,8(r31)
-        lfdu    f12,8(r31)
-        lfdu    f13,8(r31)
-        lfdu    f14,8(r31)
-        lfdu    f15,8(r31)
-        lfdu    f16,8(r31)
-        lfdu    f17,8(r31)
-        lfdu    f18,8(r31)
-        lfdu    f19,8(r31)
-        lfdu    f20,8(r31)
-        lfdu    f21,8(r31)
-        lfdu    f22,8(r31)
-        lfdu    f23,8(r31)
-        lfdu    f24,8(r31)
-        lfdu    f25,8(r31)
-        lfdu    f26,8(r31)
-        lfdu    f27,8(r31)
-        lfdu    f28,8(r31)
-        lfdu    f29,8(r31)
-        lfdu    f30,8(r31)
-        lfdu    f31,8(r31)
+"       lfdu    %%f0,4(%%r31)                       \n"
+"       lfdu    %%f1,8(%%r31)                       \n"
+"       lfdu    %%f2,8(%%r31)                       \n"
+"       lfdu    %%f3,8(%%r31)                       \n"
+"       lfdu    %%f4,8(%%r31)                       \n"
+"       lfdu    %%f5,8(%%r31)                       \n"
+"       lfdu    %%f6,8(%%r31)                       \n"
+"       lfdu    %%f7,8(%%r31)                       \n"
+"       lfdu    %%f8,8(%%r31)                       \n"
+"       lfdu    %%f9,8(%%r31)                       \n"
+"       lfdu    %%f10,8(%%r31)                      \n"
+"       lfdu    %%f11,8(%%r31)                      \n"
+"       lfdu    %%f12,8(%%r31)                      \n"
+"       lfdu    %%f13,8(%%r31)                      \n"
+"       lfdu    %%f14,8(%%r31)                      \n"
+"       lfdu    %%f15,8(%%r31)                      \n"
+"       lfdu    %%f16,8(%%r31)                      \n"
+"       lfdu    %%f17,8(%%r31)                      \n"
+"       lfdu    %%f18,8(%%r31)                      \n"
+"       lfdu    %%f19,8(%%r31)                      \n"
+"       lfdu    %%f20,8(%%r31)                      \n"
+"       lfdu    %%f21,8(%%r31)                      \n"
+"       lfdu    %%f22,8(%%r31)                      \n"
+"       lfdu    %%f23,8(%%r31)                      \n"
+"       lfdu    %%f24,8(%%r31)                      \n"
+"       lfdu    %%f25,8(%%r31)                      \n"
+"       lfdu    %%f26,8(%%r31)                      \n"
+"       lfdu    %%f27,8(%%r31)                      \n"
+"       lfdu    %%f28,8(%%r31)                      \n"
+"       lfdu    %%f29,8(%%r31)                      \n"
+"       lfdu    %%f30,8(%%r31)                      \n"
+"       lfdu    %%f31,8(%%r31)                      \n"
 #endif
 #if HAVE_ALTIVEC
         mfsprg1 r3
