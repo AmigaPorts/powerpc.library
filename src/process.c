@@ -223,6 +223,90 @@ void powerpc_test()
     }
 }
 
+BPTR L_LoadSeg(REGARG(STRPTR name, "d1"), REGARG(struct Library *DOSBase, "a6"));
+BPTR L_NewLoadSeg(REGARG(STRPTR file, "d1"), REGARG(struct TagItem *tags, "d2"), REGARG(struct Library *DOSBase, "a6"));
+
+void L_RemTask(REGARG(struct Task *task, "a1"), REGARG(struct ExecBase *SysBase, "a6"))
+{
+    struct PrivatePPCBase* PowerPCBase = *(struct PrivatePPCBase**)GLOBAL_PPCBASE;
+
+    APTR (*RemTask_ptr)(REGARG(struct Task *, "a1"), REGARG(struct ExecBase *, "a6")) = PowerPCBase->pp_OldRemTask;
+
+    commonRemTask(task, 0, SysBase);
+
+    RemTask_ptr(task, SysBase);
+}
+
+void commonRemTaskTrampoline(REGARG(struct ExitHelperNode *ehn, "a0"), REGARG(struct Task* task, "a1"), REGARG(ULONG flag, "d0"), REGARG(struct ExecBase* SysBase, "a6"))
+{
+    /* 
+        Trampoline to put the ExitHelperNode on the trashcan list for helper code - it will be removed 
+        at some point by powerpc.library's process
+    */
+    struct PrivatePPCBase* PowerPCBase = *(struct PrivatePPCBase**)GLOBAL_PPCBASE;
+    Forbid();
+    AddHead(&PowerPCBase->pp_HelperCodeTrashcan, ehn);
+    Permit();
+    commonRemTask(task, 0, SysBase);
+}
+
+APTR L_AddTask(REGARG(struct Task *task, "a1"), REGARG(APTR initialPC, "a2"), REGARG(APTR finalPC, "a3"), REGARG(struct ExecBase *SysBase, "a6"))
+{
+    struct PrivatePPCBase* PowerPCBase = *(struct PrivatePPCBase**)GLOBAL_PPCBASE;
+
+    APTR (*AddTask_ptr)(REGARG(struct Task *, "a1"), REGARG(APTR, "a2"), REGARG(APTR, "a3"), REGARG(struct ExecBase *, "a6")) = PowerPCBase->pp_OldAddTask;
+
+    /* Tasks cannot have PPC mirrors */
+    if (task->tc_Node.ln_Type == NT_PROCESS)
+    {
+        /* No finalPC defined? Use L_RemTask directly */
+        if (!(finalPC))
+        {
+            finalPC = (APTR)&L_RemTask;
+        }
+        else
+        {
+            /* AddTask had non-NULL finalPC. Create trampoline code. */
+            struct ExitHelperNode *ehn = AllocVec(sizeof(struct ExitHelperNode), MEMF_PUBLIC);
+
+            if (ehn != NULL)
+            {
+                ULONG i = 0;
+
+                // movem.l d0-a6,-(a7)
+                ehn->ehn_Code[i++] = 0x48e7;
+                ehn->ehn_Code[i++] = 0xfffe;
+
+                // lea ehn, a0
+                ehn->ehn_Code[i++] = 0x41f9;
+                ehn->ehn_Code[i++] = ((ULONG)ehn) >> 16;
+                ehn->ehn_Code[i++] = ((ULONG)ehn) & 0xffff;
+
+                // jsr commonRemTaskTrampoline
+                ehn->ehn_Code[i++] = 0x4eb9;
+                ehn->ehn_Code[i++] = ((ULONG)commonRemTaskTrampoline) >> 16;
+                ehn->ehn_Code[i++] = ((ULONG)commonRemTaskTrampoline) & 0xffff;
+
+                // movem.l (a7)+,d0-a6
+                ehn->ehn_Code[i++] = 0x4cdf;
+                ehn->ehn_Code[i++] = 0x7fff;
+
+                // move.l finalPC, -(a7)
+                ehn->ehn_Code[i++] = 0x2f39;
+                ehn->ehn_Code[i++] = ((ULONG)finalPC) >> 16;
+                ehn->ehn_Code[i++] = ((ULONG)finalPC) & 0xffff;
+                
+                // rts
+                ehn->ehn_Code[i++] = 0x4e75;
+
+                finalPC = (APTR)&ehn->ehn_Code[0];
+            }
+        }
+    }
+
+    return AddTask_ptr(task, initialPC, finalPC, SysBase);
+}
+
 void powerpc_proc()
 {
     struct ExecBase *SysBase = *(struct ExecBase **)4UL;
@@ -271,6 +355,18 @@ void powerpc_proc()
 
     mf_side_init(&PowerPCBase->pp_MFSelf, shared, (struct MsgFrame *)AllocVec(MF_POOL_FRAMES * sizeof(struct MsgFrame), MEMF_PUBLIC | MEMF_CLEAR), MF_POOL_FRAMES);
 
+    /* Trashcan for helper code */
+    NewMinList(&PowerPCBase->pp_HelperCodeTrashcan);
+
+    /* Put PowerPCBase at high memory location - this is not clean */
+    *(struct PrivatePPCBase **)GLOBAL_PPCBASE = PowerPCBase;
+
+    /* Patch exec's functions */
+    //PowerPCBase->pp_OldLoadSeg    = SetFunction((struct Library*)DOSBase, _LVOLoadSeg,    (ULONG (*)())L_LoadSeg);
+    //PowerPCBase->pp_OldNewLoadSeg = SetFunction((struct Library*)DOSBase, _LVONewLoadSeg, (ULONG (*)())L_NewLoadSeg);
+    PowerPCBase->pp_OldAddTask    = SetFunction((struct Library*)SysBase, _LVOAddTask,    (ULONG (*)())L_AddTask);
+    PowerPCBase->pp_OldRemTask    = SetFunction((struct Library*)SysBase, _LVORemTask,    (ULONG (*)())L_RemTask);
+
     /*
         Initialize PowerPC side now, based on the information we know:
         - PPC ROM is at its high prefix address 0xfff00000
@@ -312,6 +408,15 @@ void powerpc_proc()
     {
         WaitPort(masterPort);
         struct MsgFrame *msgFrame;
+        struct ExitHelperNode *ehn;
+
+        /* Check if trashcan for helpers has items, if yes, delete them now */
+        Forbid();
+        while((ehn = (struct ExitHelperNode*)RemHead(&PowerPCBase->pp_HelperCodeTrashcan)) != NULL)
+        {
+            FreeVec(ehn);
+        }
+        Permit();
 
         while ((msgFrame = (struct MsgFrame*)GetMsg(masterPort)) != NULL)
         {

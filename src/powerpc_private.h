@@ -10,6 +10,7 @@
 #ifndef _POWERPC_PRIVATE_H
 #define _POWERPC_PRIVATE_H
 
+#include <exec/nodes.h>
 #include <common/compiler.h>
 
 void kprintf(REGARG(const char * msg, "a0"), REGARG(void * args, "a1"));
@@ -18,5 +19,16 @@ void kprintf(REGARG(const char * msg, "a0"), REGARG(void * args, "a1"));
     do { ULONG args[] = {0, __VA_ARGS__}; kprintf(string, &args[1]); } while(0)
 
 #define USE_RAWPUTCHAR  0
+
+#define _LVOLoadSeg             -150
+#define _LVONewLoadSeg          -768
+#define _LVOAllocMem            -198
+#define _LVOAddTask             -282
+#define _LVORemTask             -288
+
+struct ExitHelperNode {
+    struct MinNode  ehn_Node;
+    UWORD           ehn_Code[32];
+};
 
 #endif /* _POWERPC_PRIVATE_H */

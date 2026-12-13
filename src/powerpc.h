@@ -37,6 +37,11 @@ struct PrivatePPCBase {
 
     /* Replaced exec functions */
     APTR                pp_OldRemTask;
+    APTR                pp_OldAddTask;
+    APTR                pp_OldLoadSeg;
+    APTR                pp_OldNewLoadSeg;
+
+    struct MinList      pp_HelperCodeTrashcan;
 
     /* main process */
     struct Process *    pp_MasterProcess;
