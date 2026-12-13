@@ -299,6 +299,9 @@ APTR L_AddTask(REGARG(struct Task *task, "a1"), REGARG(APTR initialPC, "a2"), RE
                 // rts
                 ehn->ehn_Code[i++] = 0x4e75;
 
+                // We have generated code - clear instruction cache now!
+                CacheClearE(0, 0xffffffff, CACRF_ClearI);
+
                 finalPC = (APTR)&ehn->ehn_Code[0];
             }
         }
