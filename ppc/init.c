@@ -24,6 +24,7 @@
 
 #include "../src/powerpc.h"
 #include "../src/libstructs.h"
+#include "../src/constants.h"
 #include "version.h"
 #include "support.h"
 
@@ -128,7 +129,7 @@ asm volatile(
 
 "       mfmsr   %%r0                                    \n"
 "       ori     %%r0, %%r0, %[MSR_FLAGS]                \n"
-"       mtmsr   %%r0                                    \n" // Reenable MMU
+"       mtmsr   %%r0                                    \n" // Restore the kernel machine state
 "       sync                                            \n" // Also reenable FPU
 "       isync                                           \n"
 
@@ -189,7 +190,7 @@ asm volatile(
  [IF_CONTEXT_GPR0]"i"(__builtin_offsetof(struct iframe, if_Context.ec_GPR[0])),
  [IF_CONTEXT_GPR3]"i"(__builtin_offsetof(struct iframe, if_Context.ec_GPR[3])),
  [IF_CONTEXT_GPR4]"i"(__builtin_offsetof(struct iframe, if_Context.ec_GPR[4])),
- [MSR_FLAGS]"i"(MSR_IR|MSR_DR|MSR_FP),
+ [MSR_FLAGS]"i"(MACHINESTATE_RELOCATION|MSR_FP),
  [BASEREG]"i"(SPR_BASEREG),
  [STACK_ALLOC]"i"(STACK_ALLOC_SIZE),
  [NULL_FRAME]"i"(__builtin_offsetof(struct PrivatePPCBase, pp_iFrame))

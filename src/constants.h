@@ -18,6 +18,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "config.h"
+
 #define CUSTOMBASE              0xdff000
 
 #define SC_CREATEMSG            0x80000001
@@ -454,15 +456,22 @@
 #define	   PSL_RI	  0x00000002  /* ..6. recoverable interrupt */
 #define	   PSL_LE	  0x00000001  /* ..6. endian mode (1 == le) */
 
+/* New tasks and the exception handler must agree on address translation. */
+#if HAVE_SEGMENTS || HAVE_BAT
+#define MACHINESTATE_RELOCATION (PSL_IR|PSL_DR)
+#else
+#define MACHINESTATE_RELOCATION 0
+#endif
+
 #ifdef G4_FORCE_VEC
 /* THE VEC-ON TEST BUILD (build.ps1 -G4AsG3VecOn; FIXES.md "THE VEC-ON
  * VARIANT", 29 Oct 2026). G4 ONLY. Every new task starts with AltiVec on, so
  * the vector save and restore in _StoreFrame/_LoadFrame (gated on SRR1's VEC
  * bit) run at every exception of every task, instead of only after a task's
  * first AltiVec instruction. */
-#define MACHINESTATE_DEFAULT    (PSL_IR|PSL_DR|PSL_FP|PSL_PR|PSL_EE|PSL_ME|PSL_VEC)
+#define MACHINESTATE_DEFAULT    (MACHINESTATE_RELOCATION|PSL_FP|PSL_PR|PSL_EE|PSL_ME|PSL_VEC)
 #else
-#define MACHINESTATE_DEFAULT    (PSL_IR|PSL_DR|PSL_FP|PSL_PR|PSL_EE|PSL_ME)
+#define MACHINESTATE_DEFAULT    (MACHINESTATE_RELOCATION|PSL_FP|PSL_PR|PSL_EE|PSL_ME)
 #endif
 
 // general BAT defines for bit settings to compose BAT regs
