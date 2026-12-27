@@ -35,9 +35,6 @@
 
 #define TASKPTR_AT      ((sizeof(struct PrivateTask) + 3) & ~3UL)
 
-#undef DFUNC
-#define DFUNC(x) x
-
 struct TaskPPC* L_CreateTaskPPC(struct PrivatePPCBase* PowerPCBase, struct TagItem* taglist)
 {
     DFUNC(kprintf("[PPC] powerpc.library/CreateTaskPPC(%08x)\n", taglist));
