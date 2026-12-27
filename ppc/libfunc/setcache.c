@@ -30,7 +30,7 @@
 #include "../../src/powerpc.h"
 #include "../../src/constants.h"
 
-#define DFUNC(x) x
+#define DFUNC(x) /* x */
 
 void L_SetCache(struct PrivatePPCBase*, ULONG flags, APTR start, ULONG length)
 {
