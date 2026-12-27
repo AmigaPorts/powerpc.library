@@ -522,6 +522,9 @@ void powerpc_proc()
     PowerPCBase->pp_OldNewLoadSeg = SetFunction((struct Library*)DOSBase, _LVONewLoadSeg, (ULONG (*)())L_NewLoadSeg);
     Permit();
 
+    /* WarpOS 5 software looks for warp.library; it appears once the PPC is up */
+    InitWarpLibrary(PowerPCBase);
+
     {
         static const char *name = "Kryten starter";
         const struct TagItem krytenTags[] = {
