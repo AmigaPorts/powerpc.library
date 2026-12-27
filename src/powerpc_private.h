@@ -33,4 +33,7 @@ struct ExitHelperNode {
     UWORD           ehn_Code[32];
 };
 
+struct PrivatePPCBase;
+void InitWarpLibrary(struct PrivatePPCBase *PowerPCBase);
+
 #endif /* _POWERPC_PRIVATE_H */

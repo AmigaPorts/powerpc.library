@@ -449,6 +449,9 @@ void powerpc_proc()
 
     bug("[PPC.m68k] Interrupt received\n");
 
+    /* WarpOS 5 software looks for warp.library once the PPC is up. */
+    InitWarpLibrary(PowerPCBase);
+
     bug("[PPC.m68k] Entering main loop\n");
 
     static const char *name = "test";

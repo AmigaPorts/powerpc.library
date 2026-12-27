@@ -40,6 +40,7 @@ add_executable(powerpc.library
     src/interrupt.c
     src/msgframe.c
     src/asmstubs.c
+    src/warp.c
 
     src/libfunc/runppc.c
     src/libfunc/waitforppc.c

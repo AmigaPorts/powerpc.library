@@ -61,6 +61,12 @@ LONG L_RunPPC_(REGARG(struct PPCArgs* PPStruct, "a0"), REGARG(struct PrivatePPCB
         return (PPERR_MISCERR);
     }
 
+    // Reject a missing entry point before copying the caller's stack.
+    if (!PPStruct->PP_Code)
+    {
+        return (PPERR_MISCERR);
+    }
+
     struct MirrorTask* myMirror = FindMirror(PowerPCBase, thisTask);
 
     if (myMirror)

@@ -115,7 +115,6 @@ struct PrivatePPCBase {
 
     /* Placeholder for NULL-Task context */
     APTR                pp_iFrame;
-    ULONG               pp_pvr;
 
     struct MsgPortPPC*  pp_CurrentPort;
 

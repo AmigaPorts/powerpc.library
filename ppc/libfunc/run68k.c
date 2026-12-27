@@ -35,7 +35,7 @@
 
 #define DFUNC(x) x
 
-LONG L_Run68K(struct PrivatePPCBase * PowerPCBase, struct PPCArgs* PPStruct)
+static LONG __attribute__((noinline, used)) Run68K_(struct PrivatePPCBase * PowerPCBase, struct PPCArgs* PPStruct)
 {
     DFUNC(kprintf("[PPC] powerpc.library/Run68K(%08x)\n", PPStruct));
 
@@ -97,3 +97,35 @@ LONG L_Run68K(struct PrivatePPCBase * PowerPCBase, struct PPCArgs* PPStruct)
 
     return PPERR_SUCCESS;
 }
+
+/*
+    RUN68K KEEPS CTR. The ABI makes CTR volatile, but WarpOS programs count loops
+    in it around Run68K: WarpRace's Call68K module (Sam Jordan, the author of
+    WarpOS) does "RUN68K Empty68K / bdnz .loop" a thousand times. L_CopyMemPPC
+    and CreateMsgFramePPC use CTR, so the loop count was lost and the module
+    never ended, both CPUs busy.
+
+    In asm and not as mfctr/mtctr around a C call: GCC put the saved value in r2,
+    which -fcall-saved-r2 lets it allocate but which it did not save.
+*/
+/* r3/r4 pass through untouched; CTR is kept in the frame, not in a register */
+asm(
+"       .text                           \n"
+"       .balign 4                       \n"
+"       .globl  L_Run68K                \n"
+"       .type   L_Run68K, @function     \n"
+"L_Run68K:                              \n"
+"       stwu    1,-16(1)                \n"
+"       mflr    0                       \n"
+"       stw     0,20(1)                 \n"
+"       mfctr   0                       \n"
+"       stw     0,8(1)                  \n"
+"       bl      Run68K_                 \n"
+"       lwz     0,8(1)                  \n"
+"       mtctr   0                       \n"
+"       lwz     0,20(1)                 \n"
+"       addi    1,1,16                  \n"
+"       mtlr    0                       \n"
+"       blr                             \n"
+"       .size   L_Run68K, . - L_Run68K  \n"
+);

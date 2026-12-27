@@ -185,7 +185,7 @@ __asm__("\n"
 "       mr      %%r7,%%r24                          \n"
 "       mr      %%r8,%%r25                          \n"
 "       mr      %%r9,%%r26                          \n"
-"       mr      %%r10,%%r2                          \n"
+"       mr      %%r10,%%r27                         \n"
 
 ".notLinear:                                        \n"
 "        mr      %%r14,%%r0                         \n"
