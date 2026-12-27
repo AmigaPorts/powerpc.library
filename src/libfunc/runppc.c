@@ -53,8 +53,19 @@ LONG L_RunPPC_(REGARG(struct PPCArgs* PPStruct, "a0"), REGARG(struct PrivatePPCB
     STRPTR cmndName;
 
     DFUNC(bug("[PPC] powerpc.library/RunPPC(%08lx)\n", (ULONG)PPStruct));
+    DFUNC(bug("[PPC] PP_Code: %08lx, PP_Offset: %08lx\n", (ULONG)PPStruct->PP_Code, (ULONG)PPStruct->PP_Offset));
 
     if (thisTask->tc_Node.ln_Type != NT_PROCESS)
+    {
+        return (PPERR_MISCERR);
+    }
+
+    /*
+        No code, no call. A caller that hands over a bad PPCArgs (seen with a0 not
+        pointing at the structure) would otherwise send the PPC to address 0, after
+        copying whatever its stack fields happen to say.
+    */
+    if (!(PPStruct->PP_Code))
     {
         return (PPERR_MISCERR);
     }
