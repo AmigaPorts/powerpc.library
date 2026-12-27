@@ -252,6 +252,7 @@ void MergeIntMsgs(struct PrivatePPCBase* PowerPCBase, struct MsgPortPPC* port);
 void ForbidPPC(struct PrivatePPCBase* PowerPCBase);
 void PermitPPC(struct PrivatePPCBase* PowerPCBase);
 ULONG Calculator(ULONG value1, ULONG value2, ULONG value3);
+ULONG MeasureCPUClock(ULONG tbclock);        /* kernel.c, called by Kryten */
 VOID FinalCalc(ULONG counter, ULONG tbu, ULONG tbl, ULONG value1, ULONG value2, struct WaitTime* myWait);
 STRPTR CopyStr(APTR source, APTR dest);
 void PerformPad(struct RDFData* rdfData, ULONG flag, APTR (*putchproc)(APTR, UBYTE), LONG prependNum);

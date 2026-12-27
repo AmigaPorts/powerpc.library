@@ -86,34 +86,56 @@ void initSema(struct PrivatePPCBase* PowerPCBase, struct SignalSemaphorePPC* Sem
 /*
     GETINFO_CPUCLOCK: the G3-equivalent clock of the JIT. A bdnz loop runs one
     iteration per clock on a real 750 (branch folding), so iterations per second
-    is the clock a PPC program sees. Measured with EE off; the best of four passes
-    (the first also gets the loop translated), rounded to 50 MHz below 1 GHz and
-    to 100 MHz above, so the value stays the same from boot to boot. Measured once,
-    at whatever ARM clock is set at that moment.
+    is the clock a PPC program sees. The loop count doubles
+    until one pass takes at least 100 ms (the short passes also get the loop
+    translated), then two more passes of that length; the best of the long
+    passes counts. Rounded to 50 MHz below 1 GHz and to 100 MHz above, so the
+    value stays the same from boot to boot. Measured once, by Kryten
+    (systemstart.c) after the boot: during the boot the busy 68k side slowed the
+    loop by about 10% and the value fell on the other side of a rounding step.
+    The decrementer interrupts Kryten every 5 ms; best of three keeps that out.
 */
-static ULONG MeasureCPUClock(ULONG tbclock)
+ULONG MeasureCPUClock(ULONG tbclock)
 {
-    const ULONG loops = 0x100000;
+    const ULONG target = tbclock / 10;     /* 100 ms in timebase ticks */
+    ULONG loops = 0x10000;
     ULONG best = 0;
+    int longPasses = 0;
 
-    for (int pass = 0; pass < 4; pass++)
+    while (longPasses < 3)
     {
         struct UInt64 prod;
-        ULONG t0, t1;
+        ULONG t0, t1, ticks;
 
         t0 = getTBL();
-        asm volatile("mtctr %0\n1: bdnz 1b" :: "r"(loops) : "ctr");
+        /* nop + bdnz, not a bare bdnz: a branch to itself has displacement 0, which
+         * the Emu68 JIT predicts as not taken, so every iteration left through a
+         * side exit (15 ARM cycles). On a 750 the bdnz is folded, so the pair is
+         * still one cycle per iteration. */
+        asm volatile("mtctr %0\n1: nop\n bdnz 1b" :: "r"(loops) : "ctr");
         t1 = getTBL();
+        ticks = t1 - t0;
 
-        if (t1 == t0)
-            continue;
+        if (ticks < target)
+        {
+            if (loops >= 0x80000000)        /* cannot double any more: take what there is */
+            {
+                if (!ticks) break;
+            }
+            else
+            {
+                loops <<= 1;
+                continue;
+            }
+        }
 
         /* loops * tbclock / ticks without a 64-bit division (no __udivdi3 here) */
         mulInt64(&prod, loops, tbclock);
-        ULONG hz = Calculator(prod.ui_High, prod.ui_Low, t1 - t0);
+        ULONG hz = Calculator(prod.ui_High, prod.ui_Low, ticks);
 
         if (hz > best)
             best = hz;
+        longPasses++;
     }
 
     ULONG mhz = best / 1000000;
@@ -188,14 +210,6 @@ void LibBaseSetup(struct PrivatePPCBase *PowerPCBase)
 
     PowerPCBase->pp_StdQuantum = quantum;
     PowerPCBase->pp_BusClock = 4 * tbclock;
-
-    /*
-        Before the decrementer is armed: a pending interrupt, even with EE off,
-        makes Emu68 leave the loop on every iteration and the result far too low.
-    */
-    PowerPCBase->pp_CPUSpeed = MeasureCPUClock(tbclock);
-
-    kprintf("[PPC] CPU clock (G3 equivalent): %d MHz\n", PowerPCBase->pp_CPUSpeed / 1000000);
 
     setDEC(PowerPCBase->pp_StdQuantum);
 }

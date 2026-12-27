@@ -55,6 +55,10 @@ void L_SystemStart(struct PrivatePPCBase* PowerPCBase)
 
     D(kprintf("[PPC] Kryten up\n"));
 
+    /* GETINFO_CPUCLOCK, measured here rather than during the boot (kernel.c) */
+    PowerPCBase->pp_CPUSpeed = MeasureCPUClock(PowerPCBase->pp_BusClock / 4);
+    kprintf("[PPC] CPU clock (G3 equivalent): %d MHz\n", PowerPCBase->pp_CPUSpeed / 1000000);
+
     while (1)
     {
         L_WaitTime(PowerPCBase, 0, 0x4c0000);       /* around 5 seconds */
