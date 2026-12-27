@@ -30,6 +30,7 @@ struct Node * L_FindNamePPC(struct PPCBase *, struct List *list, STRPTR name)
         if (strcmp(node->ln_Name, (const char *)name) == 0) {
             return node;
         }
+        node = next;
     }
 
     return NULL;
