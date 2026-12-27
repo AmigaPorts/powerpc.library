@@ -17,9 +17,6 @@
 #include "../support.h"
 #include "../../src/powerpc.h"
 
-#undef DFUNC
-#define DFUNC(x) x
-
 void L_GetInfo(struct PrivatePPCBase *PowerPCBase, struct TagItem *tagList)
 {
     DFUNC(kprintf("[PPC] powerpc.library/GetInfo(%08x)\n", tagList));
