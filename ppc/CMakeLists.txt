@@ -6,8 +6,8 @@
 # with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 cmake_minimum_required(VERSION 3.14.0)
-project(Emu68-PowerPC-ROM VERSION 0.1.0)
-set(PROJECT_VERSION 0.1.0)
+project(Emu68-PowerPC-ROM VERSION 1.0.0)
+set(PROJECT_VERSION 1.0.0)
 
 find_program(GZIP gzip REQUIRED)
 find_program(XXD xxd REQUIRED)
@@ -89,6 +89,14 @@ add_executable(ppc_rom
   libfunc/locktasklist.c
   libfunc/unlocktasklist.c
   libfunc/addportppc.c
+  libfunc/putpublicmsgppc.c
+  libfunc/adduniqueportppc.c
+  libfunc/adduniquesemaphoreppc.c
+  libfunc/sethardware.c
+  libfunc/setexceptppc.c
+  libfunc/modifyfpexc.c
+  libfunc/changestack.c
+  libfunc/systemstart.c
   libfunc/remportppc.c
   libfunc/findportppc.c
   libfunc/waitportppc.c
@@ -128,6 +136,11 @@ target_link_options(ppc_rom PRIVATE -Wl,--build-id=none -nostdlib -nostartfiles 
 target_compile_options(ppc_rom PRIVATE -fno-pic -fno-delete-null-pointer-checks -fpack-struct=2 -falign-functions=32 -O2 -mcpu=G3 -fno-asynchronous-unwind-tables -fno-dwarf2-cfi-asm -fno-strict-aliasing -fno-exceptions -ffreestanding -ffixed-r2 -fcall-saved-r13 -Wall -Wextra -Werror)
 target_include_directories(ppc_rom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_BINARY_DIR})
 target_compile_definitions(ppc_rom PRIVATE __PPC__ __timeval_defined)
+
+option(PPC_REQUIRE_MAPPINGS "Enable relocation only when the firmware installs BAT or segment mappings" OFF)
+if(PPC_REQUIRE_MAPPINGS)
+    target_compile_definitions(ppc_rom PRIVATE PPC_REQUIRE_MAPPINGS)
+endif()
 
 target_include_directories(ppc_rom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
 target_include_directories(ppc_rom PRIVATE /opt/m68k-amigaos/m68k-amigaos/ndk-include)

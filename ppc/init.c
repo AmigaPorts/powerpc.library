@@ -169,7 +169,7 @@ asm volatile(
 
 "       cmpwi   %%r3, 0                                 \n" // Exception_Entry asks for an I-cache flush?
 "       beq+    2f                                      \n"
-"       bl      FlushICache                             \n" // Yes: another task (or idle) resumes
+"       bl      FlushICache                             \n" // Yes: the 68k has loaded code (LoadSeg patch)
 "2:                                                     \n"
 
 "       mfspr   %%r31, %[BASEREG]                       \n"
@@ -260,7 +260,7 @@ asm volatile(
 "       mfsprg2 %%r0                        \n" // LR
 "       stwu    %%r0, 4(%%r3)               \n"
 #if HAVE_FPU
-// TODO: store f0 first!
+// f0 was stored at the start of StoreFrame, before mffs overwrites it
 "       mffs    %%f0                        \n" // FPSCR is stored as 64 bit!!!
 "       stfdu   %%f0,4(%%r3)                \n" // Store and advance R3 by 4 bytes
 "       mfxer   %%r0                        \n" // XER

@@ -33,8 +33,6 @@
 #include "../../src/powerpc.h"
 #include "../../src/constants.h"
 
-#define DFUNC(x) /* x */
-
 #define TASKPTR_AT      ((sizeof(struct PrivateTask) + 3) & ~3UL)
 
 struct TaskPPC* L_CreateTaskPPC(struct PrivatePPCBase* PowerPCBase, struct TagItem* taglist)

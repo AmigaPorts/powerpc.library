@@ -28,6 +28,7 @@
 #define SC_FREEMSG              0x80000004
 #define SC_SETCACHE             0x80000005
 #define SC_GETCPUSTATE          0x80000006      /* C7: HID0, SDR1 and L2CR into the base, now (GetInfo) */
+#define SC_CAUSEINT             0x80000007      /* CauseInterrupt: run the EXCF_INTERRUPT handlers now */
 
 #define LIB_FLAGPPC_DHP         0x8
 #define LIB_FLAGPPC_SCC         0x4
@@ -228,6 +229,7 @@
 #define ID_CRSH                 0x43525348
 #define ID_DNLL                 0x444E4C4C
 #define ID_XPPC                 0x58505043
+#define ID_FAIL                 0x4641494C      /* the PPC task crashed: sent to its 68k mirror */
 
 #define STATUS_INIT             0x494E4954
 #define STATUS_READY            0x52454459
@@ -457,7 +459,7 @@
 #define	   PSL_LE	  0x00000001  /* ..6. endian mode (1 == le) */
 
 /* New tasks and the exception handler must agree on address translation. */
-#if HAVE_SEGMENTS || HAVE_BAT
+#if !defined(PPC_REQUIRE_MAPPINGS) || HAVE_SEGMENTS || HAVE_BAT
 #define MACHINESTATE_RELOCATION (PSL_IR|PSL_DR)
 #else
 #define MACHINESTATE_RELOCATION 0

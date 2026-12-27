@@ -16,8 +16,6 @@
 #include "../libfunc.h"
 #include "../support.h"
 
-#define DFUNC(x) /* x */
-
 struct TagItem * L_FindTagItemPPC(struct PrivatePPCBase *PowerPCBase, ULONG tag, struct TagItem *tagList)
 {
     DFUNC(kprintf("[PPC] powerpc.library/FindTagItemPPC(%08x, %08x)\n", tag, tagList));
@@ -27,7 +25,7 @@ struct TagItem * L_FindTagItemPPC(struct PrivatePPCBase *PowerPCBase, ULONG tag,
 
     while((tagItem = L_NextTagItemPPC(PowerPCBase, &listPtr)))
     {
-        if (tagItem->ti_Data == tag)
+        if (tagItem->ti_Tag == tag)
             return tagItem;
     }
     

@@ -13,24 +13,8 @@
 #include "libfunc.h"
 #include "support.h"
 
-#define D(x) x
-#define DFUNC(x) x
-
-#define UNDEFINED(name) \
-    void L_##name(struct PPCBase*) { DFUNC(kprintf("[PPC] powerpc.library/" #name " NOT IMPLEMENTED!\n")); while(1); }
-
 #define IGNORE(name) \
-    void L_##name(struct PPCBase*) { DFUNC(kprintf("[PPC] powerpc.library/" #name " NOT IMPLEMENTED, IGNORED!\n")); }
-
-UNDEFINED(ChangeStack)
-UNDEFINED(SetHardware)
-UNDEFINED(ModifyFPExc)
-UNDEFINED(SetExceptPPC)
-UNDEFINED(SystemStart)
-
-UNDEFINED(PutPublicMsgPPC)
-UNDEFINED(AddUniquePortPPC)
-UNDEFINED(AddUniqueSemaphorePPC)
+    void L_##name(struct PPCBase*) { DERR(kprintf("[PPC] powerpc.library/" #name " NOT IMPLEMENTED, IGNORED!\n")); }
 
 IGNORE(ResetPPC)
 IGNORE(SetExcMMU)
@@ -41,7 +25,7 @@ static const struct {
     APTR function;
 } __attribute__((packed)) patch[] = {
     { -300, L_Run68K },
-    { -306, L_WaitFor68K },
+    { -306, L_WaitFor68K_LVO },
     { -312, L_SPrintF },
     { -318, L_Run68KLowLevel },
     { -324, L_AllocVecPPC },

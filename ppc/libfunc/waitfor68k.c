@@ -33,9 +33,7 @@
 #include "../../src/msgframe.h"
 #include "../../src/constants.h"
 
-#define DFUNC(x) x
-
-LONG IntWaitFor68K(struct PrivatePPCBase* PowerPCBase, struct PPCArgs* PPStruct)
+LONG L_WaitFor68K(struct PrivatePPCBase* PowerPCBase, struct PPCArgs* PPStruct)
 {
     DFUNC(kprintf("[PPC] IntWaitFor68K(%08x)\n", PPStruct));
 
@@ -149,7 +147,7 @@ LONG IntWaitFor68K(struct PrivatePPCBase* PowerPCBase, struct PPCArgs* PPStruct)
     return 0;
 }
 
-LONG L_WaitFor68K(struct PrivatePPCBase* PowerPCBase, struct PPCArgs* PPStruct)
+LONG L_WaitFor68K_LVO(struct PrivatePPCBase* PowerPCBase, struct PPCArgs* PPStruct)
 {
     struct TaskPPC* myTask = PowerPCBase->pp_ThisPPCProc;
 
@@ -159,5 +157,5 @@ LONG L_WaitFor68K(struct PrivatePPCBase* PowerPCBase, struct PPCArgs* PPStruct)
     }
     myTask->tp_Flags &= ~TASKPPCF_ASYNC68K;
 
-    return IntWaitFor68K(PowerPCBase, PPStruct);
+    return L_WaitFor68K(PowerPCBase, PPStruct);
 }

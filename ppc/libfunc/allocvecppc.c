@@ -30,8 +30,7 @@
 #include "../support.h"
 #include "../../src/powerpc.h"
 #include "../../src/constants.h"
-
-#define DFUNC(x) x
+#include "../mungwall.h"
 
 APTR L_AllocVecPPC(struct PrivatePPCBase* PowerPCBase, ULONG size, ULONG flags, ULONG align)
 {
@@ -67,6 +66,29 @@ APTR L_AllocVecPPC(struct PrivatePPCBase* PowerPCBase, ULONG size, ULONG flags, 
     {
         currPool = L_CreatePoolPPC(PowerPCBase, flags, 0x80200, 0x40020);
     }
+#ifdef MUNGWALL
+    ULONG total = size + align + 32 + 2 * MW_WALL;
+    if (currPool)
+    {
+        mem = L_AllocPooledPPC(PowerPCBase, currPool, total);
+    }
+    if (mem)
+    {
+        ULONG origmem = (ULONG)mem;
+        mem = (APTR)((origmem + MW_WALL + 31 + align) & (-align));
+        ULONG* values = mem;
+
+        /* front wall up to the user size word, rear wall from the end of the user area */
+        for (UBYTE* p = (UBYTE*)origmem; p < (UBYTE*)&values[-5]; p++) *p = MW_FILL;
+        for (UBYTE* p = (UBYTE*)mem + size; p < (UBYTE*)(origmem + total); p++) *p = MW_FILL;
+
+        values[-1] = total;
+        values[-2] = (ULONG)currPool;
+        values[-3] = origmem;
+        values[-4] = MAGIC_COOKIE;
+        values[-5] = size;
+    }
+#else
     if (currPool)
     {
         mem = L_AllocPooledPPC(PowerPCBase, currPool, size + align + 32);
@@ -81,6 +103,7 @@ APTR L_AllocVecPPC(struct PrivatePPCBase* PowerPCBase, ULONG size, ULONG flags, 
         values[-3] = origmem;
         values[-4] = MAGIC_COOKIE;
     }
+#endif
 
     return mem;
 }

@@ -36,7 +36,11 @@ const struct Resident RomTag __attribute__((used)) = {
     RTC_MATCHWORD,
     (struct Resident *)&RomTag,
     (APTR)&rom_end,
-    0,  /* Initialize on OpenLibrary, after the boot device is selected. */
+#ifdef EMU68_BOARD_RESIDENTS
+    0,  /* The PC boot selector can restart Exec before the first OpenLibrary. */
+#else
+    RTF_COLDSTART,
+#endif
     PPC_VERSION,
     NT_LIBRARY,
     PPC_PRIORITY,

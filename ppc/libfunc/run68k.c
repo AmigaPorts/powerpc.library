@@ -33,8 +33,6 @@
 #include "../../src/msgframe.h"
 #include "../../src/constants.h"
 
-#define DFUNC(x) x
-
 static LONG __attribute__((noinline, used)) Run68K_(struct PrivatePPCBase * PowerPCBase, struct PPCArgs* PPStruct)
 {
     DFUNC(kprintf("[PPC] powerpc.library/Run68K(%08x)\n", PPStruct));
