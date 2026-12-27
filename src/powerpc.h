@@ -127,7 +127,6 @@ struct PrivatePPCBase {
 
     /* Crash report buffer, allocated by the m68k side */
     struct PPCCrashInfo *pp_CrashInfo;
-    ULONG               pp_pvr;
 
     struct MsgPortPPC*  pp_CurrentPort;
 

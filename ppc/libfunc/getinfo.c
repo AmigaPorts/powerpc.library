@@ -17,6 +17,9 @@
 #include "../support.h"
 #include "../../src/powerpc.h"
 
+#undef DFUNC
+#define DFUNC(x) x
+
 void L_GetInfo(struct PrivatePPCBase *PowerPCBase, struct TagItem *tagList)
 {
     DFUNC(kprintf("[PPC] powerpc.library/GetInfo(%08x)\n", tagList));
@@ -32,7 +35,7 @@ void L_GetInfo(struct PrivatePPCBase *PowerPCBase, struct TagItem *tagList)
                 tagItem->ti_Data = CPUF_EMU68 | CPUF_G3;   /* as GetCPU */
                 break;
             case GETINFO_PVR:
-                tagItem->ti_Data = base->pp_pvr;
+                tagItem->ti_Data = base->pp_CPUInfo;
                 break;
             case GETINFO_ICACHE:
                 tagItem->ti_Data = CACHEF_ON_UNLOCKED;
