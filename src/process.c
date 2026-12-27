@@ -373,7 +373,8 @@ static const char CrashMessage[] =
     "R16-R19: %08lx %08lx %08lx %08lx\n"
     "R20-R23: %08lx %08lx %08lx %08lx\n"
     "R24-R27: %08lx %08lx %08lx %08lx\n"
-    "R28-R31: %08lx %08lx %08lx %08lx\n\n";
+    "R28-R31: %08lx %08lx %08lx %08lx\n\n"
+    "Opcodes: %08lx %08lx %08lx %08lx %08lx\n\n";
 
 static const char CrashShort[] = "PPC task %08lx: %s exception at %08lx\n";
 
@@ -701,12 +702,12 @@ void powerpc_proc()
 
                         FreeMsgFrame(PowerPCBase, msgFrame);
 
-                        BPTR win = Open((CONST_STRPTR)"CON:0/20/680/250/PowerPC Exception/AUTO/CLOSE/WAIT/INACTIVE", MODE_NEWFILE);
+                        BPTR win = Open((CONST_STRPTR)"CON:0/20/680/300/PowerPC Exception/AUTO/CLOSE/WAIT/INACTIVE", MODE_NEWFILE);
 
                         if ((ci) && (ci->ci_Busy) && (ci->ci_Task == task))
                         {
                             struct EXCContext *ec = &ci->ci_Context;
-                            ULONG args[13 + 32];
+                            ULONG args[13 + 32 + 5];
                             ULONG i = 0;
 
                             args[i++] = ci->ci_TaskName ? ci->ci_TaskName : (ULONG)"(none)";
@@ -723,6 +724,13 @@ void powerpc_proc()
                             args[i++] = ec->ec_FPSCR;
                             for (ULONG r = 0; r < 32; r++)
                                 args[i++] = ec->ec_GPR[r];
+
+                            ULONG *code = (ULONG*)ec->ec_UPC.ec_SRR0;
+                            args[i++] = code[-2];
+                            args[i++] = code[-1];
+                            args[i++] = code[0];
+                            args[i++] = code[1];
+                            args[i++] = code[2];
 
                             if (win) VFPrintf(win, (CONST_STRPTR)CrashMessage, (APTR)args);
                             kprintf(CrashMessage, args);
