@@ -183,7 +183,7 @@ __asm__("\n"
 "       mr      %%r7,%%r24                          \n"
 "       mr      %%r8,%%r25                          \n"
 "       mr      %%r9,%%r26                          \n"
-"       mr      %%r10,%%r2                          \n"
+"       mr      %%r10,%%r27                         \n"
 
 ".notLinear:                                        \n"
 "        mr      %%r14,%%r0                         \n"
@@ -340,6 +340,12 @@ void SetupRunPPC(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* myFrame)
         myCode = *((ULONG*)(myCode + 2));
     }
 
+    /* TRACE (temporary): what the PPC is about to call */
+    kprintf("[PPC] SetupRunPPC: task %08x code %08x offset %d -> %08x, r3 %08x r4 %08x r2 %08x flags %08x stack %08x/%d\n",
+        myTask, myFrame->mf_PPCArgs.PP_Code, myFrame->mf_PPCArgs.PP_Offset, myCode,
+        myFrame->mf_PPCArgs.PP_Regs[0], myFrame->mf_PPCArgs.PP_Regs[1], myFrame->mf_PPCArgs.PP_Regs[12],
+        myFrame->mf_PPCArgs.PP_Flags, myFrame->mf_PPCArgs.PP_Stack, myFrame->mf_PPCArgs.PP_StackSize);
+
     L_ObtainSemaphorePPC(PowerPCBase, (struct SignalSemaphorePPC*)&PowerPCBase->pp_SemSnoopList);
     struct SnoopData* currSnoop = (struct SnoopData*)PowerPCBase->pp_Snoop.mlh_Head;
     struct SnoopData* nextSnoop;
@@ -361,6 +367,8 @@ void SetupRunPPC(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* myFrame)
     struct iframe storeFrame;
 
     RunCPP((struct iframe*)&storeFrame, myCode, &myFrame->mf_PPCArgs);
+
+    kprintf("[PPC] SetupRunPPC: returned, r3 %08x\n", myFrame->mf_PPCArgs.PP_Regs[0]);   /* TRACE (temporary) */
     
     struct MsgFrame* newFrame = CreateMsgFramePPC(PowerPCBase);
 
@@ -389,7 +397,7 @@ void SetupRunPPC(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* myFrame)
 
 void L_StartTask(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* myFrame)
 {
-    DFUNC(kprintf("[PPC] powerpc.library/StartTask(%08x)\n", myFrame));
+    kprintf("[PPC] powerpc.library/StartTask(%08x)\n", myFrame);     /* TRACE (temporary) */
 
     SetupRunPPC(PowerPCBase, myFrame);
 
