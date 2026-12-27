@@ -27,6 +27,36 @@
 #include "constants.h"
 
 #include "msgframe.h"
+#include "powerpc_private.h"
+
+#undef D
+#define D(x) /* x */
+
+#ifndef DTRACE
+#define DTRACE(x) /* x */   /* round-trip trace, see support.h */
+#endif
+
+/*
+    Is this port still the port of a registered mirror? commonRemTask takes the
+    entry off pp_MirrorList before it deletes the port, so a frame for a mirror
+    that has just ended is not put into freed memory. Runs in the interrupt, so
+    the list cannot change under the walk; Remove/AddHead keep it consistent in
+    the forward direction at every step.
+*/
+static BOOL MirrorPortAlive(struct PrivatePPCBase *PPCBase, struct MsgPort *port)
+{
+    struct MirrorTask *currMir = (struct MirrorTask *)PPCBase->pp_MirrorList.mlh_Head;
+    struct MirrorTask *nxtMir;
+
+    while ((nxtMir = (struct MirrorTask *)currMir->mt_Node.mln_Succ) != NULL)
+    {
+        if (currMir->mt_Port == port)
+            return TRUE;
+        currMir = nxtMir;
+    }
+
+    return FALSE;
+}
 
 int OnInterrupt(REGARG(struct PrivatePPCBase *PPCBase, "a1"))
 {
@@ -39,15 +69,23 @@ int OnInterrupt(REGARG(struct PrivatePPCBase *PPCBase, "a1"))
         /* Drain messages from the queue */
         while ((msgFrame = GetMsgFrame(PPCBase)) != NULL)
         {
+            D(bug("[PPC] Processing MsgFrame @ %08lx with Identifier %08lx\n", (ULONG)msgFrame, msgFrame->mf_Identifier));
+
             switch (msgFrame->mf_Identifier)
             {
                 case ID_T68K:
                 case ID_END:
+                case ID_FAIL:
                 {
                     struct MsgPort* mirrorPort;
-                    if (mirrorPort = msgFrame->mf_MirrorPort)
+                    if ((mirrorPort = msgFrame->mf_MirrorPort) && !MirrorPortAlive(PPCBase, mirrorPort))
                     {
-                        if (msgFrame->mf_Identifier != ID_END)
+                        /* the mirror has ended and its port is gone or going: drop the frame */
+                        FreeMsgFrame(PPCBase, msgFrame);
+                    }
+                    else if (mirrorPort)
+                    {
+                        if (msgFrame->mf_Identifier == ID_T68K)
                         {
                             /* assign, keeping the mirror's port bit -- as
                                 * Sonnet's MsgT68k does from the same place,

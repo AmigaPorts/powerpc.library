@@ -30,8 +30,6 @@
 #include "../../src/powerpc.h"
 #include "../../src/constants.h"
 
-#define DFUNC(x) x
-
 VOID RunCPP(struct iframe* frame, ULONG Code, APTR args);
 
 void  __attribute__((used)) __stub_runcpp() {
@@ -185,7 +183,7 @@ __asm__("\n"
 "       mr      %%r7,%%r24                          \n"
 "       mr      %%r8,%%r25                          \n"
 "       mr      %%r9,%%r26                          \n"
-"       mr      %%r10,%%r2                          \n"
+"       mr      %%r10,%%r27                         \n"
 
 ".notLinear:                                        \n"
 "        mr      %%r14,%%r0                         \n"
@@ -363,7 +361,7 @@ void SetupRunPPC(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* myFrame)
     struct iframe storeFrame;
 
     RunCPP((struct iframe*)&storeFrame, myCode, &myFrame->mf_PPCArgs);
-    
+
     struct MsgFrame* newFrame = CreateMsgFramePPC(PowerPCBase);
 
     newFrame->mf_Identifier = ID_FPPC;
@@ -422,7 +420,6 @@ void L_StartTask(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* myFrame)
                 {
                     case ID_TPPC:
                     {
-                        kprintf("[PPC] Calling SetupRunPPC\n");
                         SetupRunPPC(PowerPCBase, newFrame);
                         break;
                     }

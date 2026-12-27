@@ -39,7 +39,13 @@ struct PutCharData {
 static void putch(REGARG(UBYTE data, "d0"), REGARG(struct PutCharData* chdata, "a3"))
 {
     chdata->buffer[chdata->position++] = data;
-    if (data == 0 || chdata->position == sizeof(chdata->buffer)) {
+    /*
+        Emu68 prints the string up to its NUL. A full buffer is handed over one
+        byte early and terminated, otherwise the output ran past the buffer into
+        whatever followed it on the stack (garbage every 256 characters).
+    */
+    if (data == 0 || chdata->position == sizeof(chdata->buffer) - 1) {
+        chdata->buffer[chdata->position] = 0;
         *(char**)0xbfff04 = chdata->buffer;
         chdata->position = 0;
     }
@@ -310,14 +316,7 @@ APTR Init(REGARG(struct ExecBase *SysBase, "a6"))
     /* Property not found for reasons. Cannot continue now. */
     if (emu68_ver == NULL) return NULL;
 
-    bug("[PPC.m68k] emu68 version: %ld.%ld.%ld\n", emu68_ver[0], emu68_ver[1], emu68_ver[2]);
-
-    #if 0
-    /* Order of check is important. For Emu68 versions < 1.0.9999 there is no support! */
-    if (emu68_ver[0] <= 1 && emu68_ver[1] <= 1 && emu68_ver[2] < 999) {
-        return NULL;
-    }
-    #endif
+    bug("[PPC.m68k] Emu68 version: %ld.%ld.%ld\n", emu68_ver[0], emu68_ver[1], emu68_ver[2]);
 
     ExpansionBase = (struct ExpansionBase *)OpenLibrary("expansion.library", 0);
     GetCurrentBinding(&binding, sizeof(binding));

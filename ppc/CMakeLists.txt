@@ -6,8 +6,8 @@
 # with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 cmake_minimum_required(VERSION 3.14.0)
-project(Emu68-PowerPC-ROM VERSION 0.1.0)
-set(PROJECT_VERSION 0.1.0)
+project(Emu68-PowerPC-ROM VERSION 1.0.0)
+set(PROJECT_VERSION 1.0.0)
 
 find_program(GZIP gzip REQUIRED)
 find_program(XXD xxd REQUIRED)
@@ -89,6 +89,14 @@ add_executable(ppc_rom
   libfunc/locktasklist.c
   libfunc/unlocktasklist.c
   libfunc/addportppc.c
+  libfunc/putpublicmsgppc.c
+  libfunc/adduniqueportppc.c
+  libfunc/adduniquesemaphoreppc.c
+  libfunc/sethardware.c
+  libfunc/setexceptppc.c
+  libfunc/modifyfpexc.c
+  libfunc/changestack.c
+  libfunc/systemstart.c
   libfunc/remportppc.c
   libfunc/findportppc.c
   libfunc/waitportppc.c
@@ -120,7 +128,12 @@ get_verstring(VERSTRING)
 get_git_hash(GIT_HASH)
 
 target_link_options(ppc_rom PRIVATE -Wl,--build-id=none -nostdlib -nostartfiles -static -Wl,-Map -Wl,${CMAKE_BINARY_DIR}/ppc_rom.map -T ${LINKER_SCRIPT} ${CMAKE_CURRENT_SOURCE_DIR}/ldscript-ppc.lds)
-target_compile_options(ppc_rom PRIVATE -fno-pic -fno-delete-null-pointer-checks -fpack-struct=2 -falign-functions=32 -O2 -mcpu=G3 -fno-asynchronous-unwind-tables -fno-dwarf2-cfi-asm -fno-strict-aliasing -fno-exceptions -ffreestanding -fcall-saved-r2 -fcall-saved-r12 -fcall-saved-r13 -Wall -Wextra -Werror)
+# WarpOS uses the PowerOpen ABI: r2 is the caller's TOC and must survive every
+# library call, r12 is volatile. -fcall-saved-r2 did not do that -- GCC's PPC32
+# prologue saves only r13-r31, so r2 was allocated without being saved. With
+# -ffixed-r2 GCC never touches r2; the call helpers set it in asm. r13 (the small
+# data base under SysV/PowerUP) is saved by the prologue, so -fcall-saved-r13 works.
+target_compile_options(ppc_rom PRIVATE -fno-pic -fno-delete-null-pointer-checks -fpack-struct=2 -falign-functions=32 -O2 -mcpu=G3 -fno-asynchronous-unwind-tables -fno-dwarf2-cfi-asm -fno-strict-aliasing -fno-exceptions -ffreestanding -ffixed-r2 -fcall-saved-r13 -Wall -Wextra -Werror)
 target_include_directories(ppc_rom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_BINARY_DIR})
 target_compile_definitions(ppc_rom PRIVATE __PPC__ __timeval_defined)
 

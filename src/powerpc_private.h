@@ -26,11 +26,15 @@ void kprintf(REGARG(const char * msg, "a0"), REGARG(void * args, "a1"));
 #define _LVOAllocMem            -198
 #define _LVOAddTask             -282
 #define _LVORemTask             -288
+#define _LVOSystemStart         -870
 
 struct ExitHelperNode {
     struct MinNode  ehn_Node;
     struct Task *   ehn_Task;
     UWORD           ehn_Code[32];
 };
+
+struct PrivatePPCBase;
+void InitWarpLibrary(struct PrivatePPCBase *PowerPCBase);
 
 #endif /* _POWERPC_PRIVATE_H */

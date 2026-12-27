@@ -24,6 +24,7 @@
 #include <dos/dos.h>
 #include <dos/dostags.h>
 #include <powerpc/powerpc.h>
+#include <powerpc/tasksPPC.h>
 
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -34,6 +35,7 @@
 #include "libstructs.h"
 #include "support.h"
 #include "constants.h"
+#include "xring.h"
 #include "asmstubs.h"
 
 struct StartupMessage {
@@ -134,8 +136,9 @@ void MirrorTask(void)
                     SendMsgFrame(PowerPCBase, doneFrame);
                     FreeMsgFrame(PowerPCBase, myFrame);
                 }
-                else if (myFrame->mf_Identifier == ID_END)
+                else if ((myFrame->mf_Identifier == ID_END) || (myFrame->mf_Identifier == ID_FAIL))
                 {
+                    /* ID_FAIL: the PPC task crashed, its mirror ends the same way */
                     FreeMsgFrame(PowerPCBase, myFrame);
 
                     /* take the entry registered above back out, so the list
@@ -169,62 +172,54 @@ void MirrorTask(void)
     }
 }
 
-static const ULONG code[] __attribute__((aligned(4)))= {
-    0x3c60dead, 0x6063beef, 0x4e800020
-};
+/*
+    LoadSeg/NewLoadSeg patches
 
-static const ULONG code2[] __attribute__((aligned(4)))= {
-    0x3c60cafe, 0x6063babe, 0x4e800020
-};
+    Code the 68k loads may be run by the PPC next, at an address where the PPC JIT
+    still holds translations of older code. After a successful load the PPC is asked
+    to flush its instruction cache: the flag is read at the next exception exit
+    (Exception_Entry), and an empty kick makes that exception happen now, also when
+    a PPC task is running. Any RunPPC or Run68K reply that starts the new code comes
+    later through the same kick path, so it always finds the cache flushed.
 
-void powerpc_test()
+    Every load flushes, 68k-only programs too: on Emu68 a flush only bumps the JIT
+    epoch, and loads are rare compared to the cost of telling the kinds apart.
+*/
+static void RequestPPCICacheFlush(struct PrivatePPCBase *PowerPCBase)
 {
-    struct ExecBase* SysBase = *(struct ExecBase **)4UL;
-    struct Task* myTask = FindTask(NULL);
-    struct Process* myProc = (struct Process*)myTask;
-    struct Library *DOSBase = OpenLibrary("dos.library", 0);
-    struct Library *PowerPCBase = OpenLibrary("powerpc.library", 0);
+    struct ExecBase *SysBase = PowerPCBase->pp_Public.PPC_SysLib;
 
-    bug("[PPC.m68k] powerpc_test() running in %s\n", (ULONG)myProc->pr_Task.tc_Node.ln_Name);
-    bug("[PPC.m68k] powerpc_test() PowerPCBase at %08lx\n", (ULONG)PowerPCBase);
-    bug("[PPC.m68k] powerpc_test() waiting for SIGBREAKF_CTRL_F\n");
-
-    struct PPCArgs ppc;
-
-    ppc.PP_Code = (APTR)code;
-    ppc.PP_Offset = 0;
-    ppc.PP_Flags = 0;
-    ppc.PP_Stack = NULL;
-    ppc.PP_StackSize = 0;
-    bug("[PPC.m68k] powerpc_test() calling RunPPC()\n");
-    ULONG retval = RunPPC(&ppc);
-    bug("[PPC.m68k] powerpc_test() RunPPC() returned %lx\n", retval);
-    for (int i=0; i < 15; i++)
-    {
-        bug("[PPC.m68k] powerpc_test() ppc.PP_Regs[%ld] = %08lx\n", i, (ULONG)ppc.PP_Regs[i]);
-    }
-
-    ppc.PP_Code = (APTR)code2;
-    ppc.PP_Offset = 0;
-    ppc.PP_Flags = 0;
-    ppc.PP_Stack = NULL;
-    ppc.PP_StackSize = 0;
-    bug("[PPC.m68k] powerpc_test() calling RunPPC()\n");
-    retval = RunPPC(&ppc);
-    bug("[PPC.m68k] powerpc_test() RunPPC() returned %lx\n", retval);
-    for (int i=0; i < 15; i++)
-    {
-        bug("[PPC.m68k] powerpc_test() ppc.PP_Regs[%ld] = %08lx\n", i, (ULONG)ppc.PP_Regs[i]);
-    }
-    while(1)
-    {
-        Wait(SIGBREAKF_CTRL_F);
-        bug("[PPC.m68k] powerpc_test() received SIGBREAKF_CTRL_F\n");
-    }
+    PowerPCBase->pp_ICacheFlush68K = 1;
+    Supervisor((APTR)xring_kick_ppc);       /* nop + flag store: the flag is visible first */
 }
 
-BPTR L_LoadSeg(REGARG(STRPTR name, "d1"), REGARG(struct Library *DOSBase, "a6"));
-BPTR L_NewLoadSeg(REGARG(STRPTR file, "d1"), REGARG(struct TagItem *tags, "d2"), REGARG(struct Library *DOSBase, "a6"));
+BPTR L_LoadSeg(REGARG(STRPTR name, "d1"), REGARG(struct Library *DOSBase, "a6"))
+{
+    struct PrivatePPCBase* PowerPCBase = *(struct PrivatePPCBase**)GLOBAL_PPCBASE;
+
+    BPTR (*LoadSeg_ptr)(REGARG(STRPTR, "d1"), REGARG(struct Library *, "a6")) = PowerPCBase->pp_OldLoadSeg;
+
+    BPTR seglist = LoadSeg_ptr(name, DOSBase);
+
+    if (seglist)
+        RequestPPCICacheFlush(PowerPCBase);
+
+    return seglist;
+}
+
+BPTR L_NewLoadSeg(REGARG(STRPTR file, "d1"), REGARG(struct TagItem *tags, "d2"), REGARG(struct Library *DOSBase, "a6"))
+{
+    struct PrivatePPCBase* PowerPCBase = *(struct PrivatePPCBase**)GLOBAL_PPCBASE;
+
+    BPTR (*NewLoadSeg_ptr)(REGARG(STRPTR, "d1"), REGARG(struct TagItem *, "d2"), REGARG(struct Library *, "a6")) = PowerPCBase->pp_OldNewLoadSeg;
+
+    BPTR seglist = NewLoadSeg_ptr(file, tags, DOSBase);
+
+    if (seglist)
+        RequestPPCICacheFlush(PowerPCBase);
+
+    return seglist;
+}
 
 void L_RemTask(REGARG(struct Task *task, "a1"), REGARG(struct ExecBase *SysBase, "a6"))
 {
@@ -365,6 +360,75 @@ APTR L_AddTask(REGARG(struct Task *task, "a1"), REGARG(APTR initialPC, "a2"), RE
     return AddTask_ptr(task, initialPC, finalPC, SysBase);
 }
 
+static const char CrashMessage[] =
+    "Task name: '%s'  Task address: %08lx\n"
+    "Exception: %s\n\n"
+    "SRR0: %08lx    SRR1:  %08lx    DAR:   %08lx    DSISR: %08lx\n"
+    "CR:   %08lx    XER:   %08lx    LR:    %08lx    CTR:   %08lx\n"
+    "FPSCR: %08lx\n\n"
+    "R0-R3:   %08lx %08lx %08lx %08lx\n"
+    "R4-R7:   %08lx %08lx %08lx %08lx\n"
+    "R8-R11:  %08lx %08lx %08lx %08lx\n"
+    "R12-R15: %08lx %08lx %08lx %08lx\n"
+    "R16-R19: %08lx %08lx %08lx %08lx\n"
+    "R20-R23: %08lx %08lx %08lx %08lx\n"
+    "R24-R27: %08lx %08lx %08lx %08lx\n"
+    "R28-R31: %08lx %08lx %08lx %08lx\n\n"
+    "Opcodes: %08lx %08lx %08lx %08lx %08lx\n\n";
+
+static const char CrashShort[] = "PPC task %08lx: %s exception at %08lx\n";
+
+static const char *ExceptionName(ULONG excNum)
+{
+    switch (excNum)
+    {
+        case 0x01: return "System Reset";
+        case 0x02: return "Machine Check";
+        case 0x03: return "Data Storage";
+        case 0x04: return "Instruction Storage";
+        case 0x05: return "External Interrupt";
+        case 0x06: return "Alignment";
+        case 0x07: return "Program";
+        case 0x08: return "FP Unavailable";
+        case 0x09: return "Decrementer";
+        case 0x0c: return "System Call";
+        case 0x0d: return "Trace";
+        case 0x0e: return "FP Assist";
+        case 0x0f: return "Performance Monitor";
+        default:   return "Unknown";
+    }
+}
+
+struct TaskPPC* L_CreatePPCTask(REGARG(struct TagItem* TagItems, "a0"), REGARG(struct PrivatePPCBase* PowerPCBase, "a6"));
+
+/*
+    Starts Kryten, the PPC cleanup task (SystemStart). It runs in a process of its
+    own because CreatePPCTask goes through RunPPC and the PPC side allocates with
+    68k round trips that the master process serves -- the master process cannot
+    wait in RunPPC itself. When this process ends, its RunPPC mirror ends with it
+    (RemTask patch), and Kryten frees that PPC task like any other.
+*/
+static void KrytenStarter(void)
+{
+    struct ExecBase *SysBase = *(struct ExecBase **)4UL;
+    struct PrivatePPCBase *PowerPCBase = *(struct PrivatePPCBase **)GLOBAL_PPCBASE;
+
+    (void)SysBase;
+
+    struct TagItem tags[] = {
+        { TASKATTR_CODE,   *(ULONG *)((ULONG)PowerPCBase + _LVOSystemStart + 2) },
+        { TASKATTR_NAME,   (ULONG)"Kryten" },
+        { TASKATTR_R3,     (ULONG)PowerPCBase },
+        { TASKATTR_SYSTEM, TRUE },
+        { TAG_DONE,        0UL }
+    };
+
+    if (!L_CreatePPCTask(tags, PowerPCBase))
+    {
+        bug("[PPC.m68k] Error setting up Kryten PPC process\n");
+    }
+}
+
 void powerpc_proc()
 {
     struct ExecBase *SysBase = *(struct ExecBase **)4UL;
@@ -420,9 +484,7 @@ void powerpc_proc()
     /* Put PowerPCBase at high memory location - this is not clean */
     *(struct PrivatePPCBase **)GLOBAL_PPCBASE = PowerPCBase;
 
-    /* Patch exec's functions */
-    //PowerPCBase->pp_OldLoadSeg    = SetFunction((struct Library*)DOSBase, _LVOLoadSeg,    (ULONG (*)())L_LoadSeg);
-    //PowerPCBase->pp_OldNewLoadSeg = SetFunction((struct Library*)DOSBase, _LVONewLoadSeg, (ULONG (*)())L_NewLoadSeg);
+    /* Patch exec's functions; dos.library's LoadSeg patches follow once the PPC is up */
     PowerPCBase->pp_OldAddTask    = SetFunction((struct Library*)SysBase, _LVOAddTask,    (ULONG (*)())L_AddTask);
     PowerPCBase->pp_OldRemTask    = SetFunction((struct Library*)SysBase, _LVORemTask,    (ULONG (*)())L_RemTask);
 
@@ -435,6 +497,9 @@ void powerpc_proc()
             patches the library functions at PPCBase and calls back sending a 
             XMessage signalling the pp_WaitingTask with pp_WaitingTaskBit signal
     */
+
+    /* Crash report buffer, filled by the PPC kernel in CommonExcError */
+    PowerPCBase->pp_CrashInfo = AllocVec(sizeof(struct PPCCrashInfo), MEMF_PUBLIC | MEMF_CLEAR);
 
     bug("[PPC.m68k] Ringing on doorbell to wake up PPC...\n");
 
@@ -449,19 +514,32 @@ void powerpc_proc()
 
     bug("[PPC.m68k] Interrupt received\n");
 
+    /*
+        Patch dos.library's loaders only now: they kick the PPC, which must not take
+        an external interrupt before its kernel has set up the rings.
+    */
+    Forbid();
+    PowerPCBase->pp_OldLoadSeg    = SetFunction((struct Library*)DOSBase, _LVOLoadSeg,    (ULONG (*)())L_LoadSeg);
+    PowerPCBase->pp_OldNewLoadSeg = SetFunction((struct Library*)DOSBase, _LVONewLoadSeg, (ULONG (*)())L_NewLoadSeg);
+    Permit();
+
+    /* WarpOS 5 software looks for warp.library; it appears once the PPC is up */
+    InitWarpLibrary(PowerPCBase);
+
+    {
+        static const char *name = "Kryten starter";
+        const struct TagItem krytenTags[] = {
+            { NP_Entry,     (ULONG)KrytenStarter },
+            { NP_Name,      (ULONG)name },
+            { NP_WindowPtr, -1 },
+            { NP_StackSize, 0x4000 },
+            { TAG_DONE,     0UL },
+        };
+
+        CreateNewProc(krytenTags);
+    }
+
     bug("[PPC.m68k] Entering main loop\n");
-
-    static const char *name = "test";
-    const struct TagItem tags[] = {
-        { NP_Entry,     (ULONG)powerpc_test },
-        { NP_Priority,  5 },
-        { NP_Name,      (ULONG)name },
-        { NP_WindowPtr, -1 },
-        { NP_StackSize,  0x20000 },
-        { TAG_DONE,     0UL },
-    };
-
-    CreateNewProc(tags);
 
     while(1)
     {
@@ -617,72 +695,58 @@ void powerpc_proc()
                     }
                     case ID_CRSH:
                     {
-                        //struct DosLibrary* DOSBase = PowerPCBase->pp_PowerPCBase.PPC_DosLib;
-                        FreeMsgFrame(PowerPCBase, msgFrame);
-                        #if 0
-                        BPTR excWindow;
-                        if (!(excWindow = Open("CON:0/20/680/250/PowerPC Exception/AUTO/CLOSE/WAIT/INACTIVE", MODE_NEWFILE)))
-                        {
-                            PrintError(SysBase, "PPC crashed but could not output crash window");
-                            break;
-                        }
-                        if(!(*((ULONG*)(PowerPCBase->pp_PPCMemBase + (ULONG)(FIFO_END + 0x100)))))
-                        {
-                            *((ULONG*)(PowerPCBase->pp_PPCMemBase + (ULONG)(FIFO_END + 0x100))) = (ULONG)&msgPanic;
-                        }
-                        ULONG* errorData = (ULONG*)(PowerPCBase->pp_PPCMemBase + (ULONG)(FIFO_END + 0x100));
-                        errorData[2] = ExcStrings[(errorData[2])];
+                        struct PPCCrashInfo *ci = PowerPCBase->pp_CrashInfo;
+                        ULONG task   = msgFrame->mf_Arg[0];
+                        ULONG excNum = msgFrame->mf_Arg[1];
+                        ULONG srr0   = msgFrame->mf_Arg[2];
 
-                        VFPrintf(excWindow, (STRPTR)&CrashMessage, (LONG*)(PowerPCBase->pp_PPCMemBase + (ULONG)(FIFO_END + 0x100)));
-    #ifdef DEBUG
-                        RawDoFmt((STRPTR)&CrashMessage, (APTR)errorData, &DPutChProc, (APTR)SysBase);
-    #endif
-                        switch (*((ULONG*)(PowerPCBase->pp_PPCMemBase + (ULONG)(FIFO_END + 0x14c))))
+                        FreeMsgFrame(PowerPCBase, msgFrame);
+
+                        BPTR win = Open((CONST_STRPTR)"CON:0/20/680/300/PowerPC Exception/AUTO/CLOSE/WAIT/INACTIVE", MODE_NEWFILE);
+
+                        if ((ci) && (ci->ci_Busy) && (ci->ci_Task == task))
                         {
-                            case ERR_ESEM:
-                            {
-                                PrintError(SysBase, "PPC Semaphore in illegal state");
-                                D(("PPC Semaphore in illegal state\n"));
-                                break;
-                            }
-                            case ERR_EFIF:
-                            {
-                                PrintError(SysBase, "PPC received an illegal command packet");
-                                D(("PPC received an illegal command packet\n"));
-                                break;
-                            }
-                            case ERR_ESNC:
-                            {
-                                PrintError(SysBase, "Async Run68K function not supported");
-                                D(("Async Run68K function not supported\n"));
-                                break;
-                            }
-                            case ERR_EMEM:
-                            {
-                                PrintError(SysBase, "PPC CPU ran out of memory");
-                                D(("PPC CPU ran out of memory\n"));
-                                break;
-                            }
-                            case ERR_ECOR:
-                            {
-                                PrintError(SysBase, "PPC Memory corruption detected during freeing");
-                                D(("PPC Memory corruption detected during freeing\n"));
-                                break;
-                            }
-                            case ERR_ETIM:
-                            {
-                                PrintError(SysBase, "PPC timed out while waiting on 68K");
-                                D(("PPC timed out while waiting on 68K\n"));
-                                break;
-                            }
-                            case ERR_R68K:
-                            {
-                                PrintError(SysBase, "Illegal Run68K function execution detected");
-                                D(("Illegal Run68K function execution detected\n"));
-                                break;
-                            }
+                            struct EXCContext *ec = &ci->ci_Context;
+                            ULONG args[13 + 32 + 5];
+                            ULONG i = 0;
+
+                            args[i++] = ci->ci_TaskName ? ci->ci_TaskName : (ULONG)"(none)";
+                            args[i++] = task;
+                            args[i++] = (ULONG)ExceptionName(ci->ci_ExcNum);
+                            args[i++] = ec->ec_UPC.ec_SRR0;
+                            args[i++] = ec->ec_SRR1;
+                            args[i++] = ec->ec_DAR;
+                            args[i++] = ec->ec_DSISR;
+                            args[i++] = ec->ec_CR;
+                            args[i++] = ec->ec_XER;
+                            args[i++] = ec->ec_LR;
+                            args[i++] = ec->ec_CTR;
+                            args[i++] = ec->ec_FPSCR;
+                            for (ULONG r = 0; r < 32; r++)
+                                args[i++] = ec->ec_GPR[r];
+
+                            ULONG *code = (ULONG*)ec->ec_UPC.ec_SRR0;
+                            args[i++] = code[-2];
+                            args[i++] = code[-1];
+                            args[i++] = code[0];
+                            args[i++] = code[1];
+                            args[i++] = code[2];
+
+                            if (win) VFPrintf(win, (CONST_STRPTR)CrashMessage, (APTR)args);
+                            kprintf(CrashMessage, args);
+
+                            __asm__ __volatile__("nop" ::: "memory");   /* reads done before the buffer is handed back */
+                            ci->ci_Busy = 0;
                         }
-                            #endif
+                        else
+                        {
+                            /* Crash while the previous report was still being printed: the essentials only */
+                            ULONG args[] = { task, (ULONG)ExceptionName(excNum), srr0 };
+                            if (win) VFPrintf(win, (CONST_STRPTR)CrashShort, (APTR)args);
+                            kprintf(CrashShort, args);
+                        }
+
+                        if (win) Close(win);
                         break;
                     }
                     default:
@@ -720,6 +784,10 @@ void starter_task(struct PrivatePPCBase * PPCBase)
     };
 
     bug("[PPC.m68k] dos.library opened at %08lx\n", (ULONG)DOSBase);
+
+    /* Update fields in PowerPCBase, otherwise some software may crash */
+    PPCBase->pp_Public.PPC_DosLib = DOSBase;
+    PPCBase->pp_Public.PPC_DosVer = (UBYTE)DOSBase->lib_Version;
 
     const struct TagItem tags[] = {
         { NP_Entry,     (ULONG)powerpc_proc },

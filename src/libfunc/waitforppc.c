@@ -32,8 +32,6 @@
 #include "../asmstubs.h"
 #include "../powerpc_private.h"
 
-#define DFUNC(x) x
-
 LONG L_WaitForPPC(REGARG(struct PPCArgs* PPStruct, "a0"), REGARG(struct PrivatePPCBase* PowerPCBase, "a6"))
 {
     struct MsgFrame* myFrame;
@@ -121,6 +119,17 @@ LONG L_WaitForPPC(REGARG(struct PPCArgs* PPStruct, "a0"), REGARG(struct PrivateP
                                  sizeof(PPStruct->PP_Regs) + sizeof(PPStruct->PP_FRegs));
                     FreeMsgFrame(PowerPCBase, myFrame);
                     return (PPERR_SUCCESS);
+                }
+                else if (myFrame->mf_Identifier == ID_FAIL)
+                {
+                    /*
+                        The PPC task crashed (CommonExcError, kernel.c). Drop the mirror,
+                        without sending ID_END back to a task that is gone, and fail the
+                        call; the next RunPPC of this process starts a fresh PPC task.
+                    */
+                    FreeMsgFrame(PowerPCBase, myFrame);
+                    commonRemTask(NULL, 1, SysBase);
+                    return (PPERR_MISCERR);
                 }
                 else if (myFrame->mf_Identifier == ID_END)
                 {

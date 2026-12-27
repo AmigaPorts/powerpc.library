@@ -83,6 +83,67 @@ void initSema(struct PrivatePPCBase* PowerPCBase, struct SignalSemaphorePPC* Sem
     return;
 }
 
+/*
+    GETINFO_CPUCLOCK: the G3-equivalent clock of the JIT. A bdnz loop runs one
+    iteration per clock on a real 750 (branch folding), so iterations per second
+    is the clock a PPC program sees. The loop count doubles
+    until one pass takes at least 100 ms (the short passes also get the loop
+    translated), then two more passes of that length; the best of the long
+    passes counts. Rounded to 50 MHz below 1 GHz and to 100 MHz above, so the
+    value stays the same from boot to boot. Measured once, by Kryten
+    (systemstart.c) after the boot: during the boot the busy 68k side slowed the
+    loop by about 10% and the value fell on the other side of a rounding step.
+    The decrementer interrupts Kryten every 5 ms; best of three keeps that out.
+*/
+ULONG MeasureCPUClock(ULONG tbclock)
+{
+    const ULONG target = tbclock / 10;     /* 100 ms in timebase ticks */
+    ULONG loops = 0x10000;
+    ULONG best = 0;
+    int longPasses = 0;
+
+    while (longPasses < 3)
+    {
+        struct UInt64 prod;
+        ULONG t0, t1, ticks;
+
+        t0 = getTBL();
+        /* nop + bdnz, not a bare bdnz: a branch to itself has displacement 0, which
+         * the Emu68 JIT predicts as not taken, so every iteration left through a
+         * side exit (15 ARM cycles). On a 750 the bdnz is folded, so the pair is
+         * still one cycle per iteration. */
+        asm volatile("mtctr %0\n1: nop\n bdnz 1b" :: "r"(loops) : "ctr");
+        t1 = getTBL();
+        ticks = t1 - t0;
+
+        if (ticks < target)
+        {
+            if (loops >= 0x80000000)        /* cannot double any more: take what there is */
+            {
+                if (!ticks) break;
+            }
+            else
+            {
+                loops <<= 1;
+                continue;
+            }
+        }
+
+        /* loops * tbclock / ticks without a 64-bit division (no __udivdi3 here) */
+        mulInt64(&prod, loops, tbclock);
+        ULONG hz = Calculator(prod.ui_High, prod.ui_Low, ticks);
+
+        if (hz > best)
+            best = hz;
+        longPasses++;
+    }
+
+    ULONG mhz = best / 1000000;
+    ULONG step = (mhz < 1000) ? 50 : 100;
+
+    return ((mhz + step / 2) / step) * step * 1000000;
+}
+
 void LibBaseSetup(struct PrivatePPCBase *PowerPCBase)
 {
     extern UBYTE __noswitch_start;
@@ -153,6 +214,36 @@ void LibBaseSetup(struct PrivatePPCBase *PowerPCBase)
     setDEC(PowerPCBase->pp_StdQuantum);
 }
 
+/*
+    Top of the idle stack: the boot stack the reset vector sets up (r1 = 0xffefff00,
+    see init.c), less one minimal frame. Start() never returns, so its frame is dead
+    once the kernel idles.
+*/
+#define IDLE_STACK_TOP  (0xffefff00 - 64)
+
+/* The idle task: no context of its own, every exit with no task running comes back here */
+static void __attribute__((noreturn, used)) IdleLoop(void)
+{
+    while (1) { asm volatile(".long 0x7c00007c" ::: "memory"); }   /* wait */
+}
+
+/*
+    Point the idle frame at a fresh IdleLoop: supervisor, EE on, own stack. Nothing
+    from where idle was interrupted is kept -- there is nothing to keep -- so a fault
+    with no task running is reported once and the kernel goes back to idling instead
+    of returning to the faulting instruction. MSR is what Start() runs idle with.
+*/
+static void ResetIdleFrame(struct PrivatePPCBase* PowerPCBase)
+{
+    struct iframe* idle = (struct iframe*)PowerPCBase->pp_iFrame;
+
+    idle->if_Context.ec_UPC.ec_SRR0 = (ULONG)IdleLoop;
+    idle->if_Context.ec_SRR1        = MSR_IP | MSR_EE;
+    idle->if_Context.ec_GPR[1]      = IDLE_STACK_TOP;
+
+    *(volatile ULONG*)IDLE_STACK_TOP = 0;      /* end of the back chain */
+}
+
 void Start()
 {
     /* 
@@ -188,6 +279,17 @@ void Start()
 
     LibBaseSetup(PowerPCBase);
 
+    /*
+        pp_iFrame is valid before the first exception. The 68k allocates it without
+        MEMF_CLEAR, so clear it once: LoadFrame also loads FPRs and FPSCR from it.
+    */
+    {
+        ULONG* p = (ULONG*)PowerPCBase->pp_iFrame;
+        for (ULONG i = 0; i < sizeof(struct iframe) / sizeof(ULONG); i++)
+            p[i] = 0;
+    }
+    ResetIdleFrame(PowerPCBase);
+
     kprintf("[PPC] Ringing m68k back\n");
 
     boot->status = XBOOT_OK;
@@ -206,7 +308,7 @@ void Start()
 
     kprintf("[PPC] Packet sent\n");
 
-    while(1) { asm volatile(".long 0x7c20007c" ::: "memory"); }   /* waitrsv translating to wfe */;
+    IdleLoop();
 }
 
 void InsertOnPri(struct PrivatePPCBase* PowerPCBase, struct List* list, struct TaskPPC* myTask)
@@ -239,6 +341,8 @@ static BOOL excTimedDue(struct ExcData* excData, struct iframe* iframe)
 
     return TRUE;
 }
+
+void CommonExcError(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe);
 
 ULONG CommonExcHandler(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe, struct List* excList)
 {
@@ -285,7 +389,7 @@ ULONG CommonExcHandler(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe
 
     if ((status == EXCRETURN_NORMAL) && (iframe->if_Context.ec_ExcID != EXCF_DACCESS))
     {
-        //CommonExcError(PowerPCBase, iframe);
+        CommonExcError(PowerPCBase, iframe);
     }
     return status;              /* the DSI case asks: ABORT claimed the fault */
 }
@@ -297,16 +401,16 @@ void HandleDeferred(struct PrivatePPCBase* PowerPCBase)
         struct MsgPortPPC* port = PowerPCBase->pp_CurrentPort;
         struct Node* msg;
 
-        while ((msg = RemHeadPPC(&port->mp_IntMsg)) != NULL)
+        while ((msg = L_RemHeadPPC(PowerPCBase, &port->mp_IntMsg)) != NULL)
         {
-            AddTailPPC((struct List*)&port->mp_Port.mp_MsgList, msg);
+            L_AddTailPPC(PowerPCBase, (struct List*)&port->mp_Port.mp_MsgList, msg);
         }
         PowerPCBase->pp_FlagPortInUse = 0;
     }
 
     struct TaskLink* link;
 
-    while ((link = (struct TaskLink*)RemHeadPPC((struct List*)&PowerPCBase->pp_TaskLinks)) != NULL)
+    while ((link = (struct TaskLink*)L_RemHeadPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_TaskLinks)) != NULL)
     {
         struct TaskPPC* task = (struct TaskPPC*)link->tl_Task;
         ULONG signals = link->tl_Sig;
@@ -357,10 +461,10 @@ void HandleMsgs(struct PrivatePPCBase* PowerPCBase)
 {
     struct MsgFrame* currMsg = (struct MsgFrame*)PowerPCBase->pp_MsgQueue.mlh_Head;
     struct MsgFrame* nxtMsg;
-    kprintf("[PPC] Handling messages in queue, currMsg: %08x, nextMsg: %08x\n", currMsg, currMsg->mf_Message.mn_Node.ln_Succ);
+
     while ((nxtMsg = (struct MsgFrame*)currMsg->mf_Message.mn_Node.ln_Succ) != NULL)
     {
-        kprintf("[PPC] Handling msgFrame %08x with identifier %08x\n", currMsg, currMsg->mf_Identifier);
+        // kprintf("[PPC] Handling msgFrame %08x with identifier %08x\n", currMsg, currMsg->mf_Identifier);
 
         switch (currMsg->mf_Identifier)
         {
@@ -372,22 +476,22 @@ void HandleMsgs(struct PrivatePPCBase* PowerPCBase)
                 struct TaskPPC* myTask = currMsg->mf_PPCTask;
                 if ((currMsg->mf_Identifier == ID_TPPC) && (!(myTask)))
                 {
-                    RemovePPC((struct Node*)currMsg);
-                    AddTailPPC((struct List*)&PowerPCBase->pp_NewTasks, (struct Node*)currMsg);
+                    L_RemovePPC(PowerPCBase, (struct Node*)currMsg);
+                    L_AddTailPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_NewTasks, (struct Node*)currMsg);
                 }
                 else
                 {
                     struct MsgPortPPC* myPort = myTask->tp_Msgport;
                     if (myPort->mp_Semaphore.ssppc_SS.ss_QueueCount == -1)
                     {
-                        RemovePPC((struct Node*)currMsg);
+                        L_RemovePPC(PowerPCBase, (struct Node*)currMsg);
 
                         ULONG signal = 1 << (myPort->mp_Port.mp_SigBit);
 
                         /* queue first, signal second -- the same order as the
                          * ID_RXPPC and ID_XPPC handlers below, FIXES.md item
                          * 20; this site had been left the other way round */
-                        AddTailPPC(&myPort->mp_Port.mp_MsgList, (struct Node*)currMsg);
+                        L_AddTailPPC(PowerPCBase, &myPort->mp_Port.mp_MsgList, (struct Node*)currMsg);
                         myTask->tp_Task.tc_SigRecvd |= signal;
 
                         if (currMsg->mf_Identifier == ID_DONE)
@@ -419,7 +523,7 @@ void HandleMsgs(struct PrivatePPCBase* PowerPCBase)
 
                 struct MsgFrame* oldMsg = (struct MsgFrame*)currMsg->mf_Arg[0];
 
-                RemovePPC((struct Node*)currMsg);
+                L_RemovePPC(PowerPCBase, (struct Node*)currMsg);
                 KFreeMsgFramePPC(PowerPCBase, currMsg);
 
                 myPort = (struct MsgPortPPC*)oldMsg->mf_Message.mn_ReplyPort;
@@ -447,7 +551,7 @@ void HandleMsgs(struct PrivatePPCBase* PowerPCBase)
                  * sides of a hung ScummVM: "1 MESSAGE(S) QUEUED, OWNER WAITS
                  * ON BIT n, AND THAT BIT IS NOT SET".
                  */
-                AddTailPPC(&myPort->mp_Port.mp_MsgList, (struct Node*)oldMsg);
+                L_AddTailPPC(PowerPCBase, &myPort->mp_Port.mp_MsgList, (struct Node*)oldMsg);
                 sigTask->tp_Task.tc_SigRecvd |= signal;
 
                 MSG_SETSTATE(sigTask, (sigTask == PowerPCBase->pp_ThisPPCProc) ? TS_RUN : TS_READY);
@@ -463,7 +567,7 @@ void HandleMsgs(struct PrivatePPCBase* PowerPCBase)
 
                 struct Node* xMsg = (struct Node*)currMsg->mf_Arg[1];
 
-                RemovePPC((struct Node*)currMsg);
+                L_RemovePPC(PowerPCBase, (struct Node*)currMsg);
                 KFreeMsgFramePPC(PowerPCBase, currMsg);
 
                 struct TaskPPC* sigTask = (struct TaskPPC*)myPort->mp_Port.mp_SigTask;
@@ -477,7 +581,7 @@ void HandleMsgs(struct PrivatePPCBase* PowerPCBase)
 
                 /* queue first, signal second -- FIXES.md item 20, same as
                  * the ID_RXPPC handler above, which carries the reasoning */
-                AddTailPPC(&myPort->mp_Port.mp_MsgList, xMsg);
+                L_AddTailPPC(PowerPCBase, &myPort->mp_Port.mp_MsgList, xMsg);
                 sigTask->tp_Task.tc_SigRecvd |= signal;
 
                 MSG_SETSTATE(sigTask, (sigTask == PowerPCBase->pp_ThisPPCProc) ? TS_RUN : TS_READY);
@@ -520,13 +624,13 @@ void HandleMsgs(struct PrivatePPCBase* PowerPCBase)
                         }
                     }
                 }
-                RemovePPC((struct Node*)currMsg);
+                L_RemovePPC(PowerPCBase, (struct Node*)currMsg);
                 KFreeMsgFramePPC(PowerPCBase, currMsg);
                 break;
             }
             default:
             {
-                RemovePPC((struct Node*)currMsg);
+                L_RemovePPC(PowerPCBase, (struct Node*)currMsg);
                 KFreeMsgFramePPC(PowerPCBase, currMsg);
             }
         }
@@ -659,7 +763,7 @@ void TaskCheck(struct PrivatePPCBase* PowerPCBase)
                     currWait->wt_Task->tp_Task.tc_State = TS_READY;
                 }
                 currWait->wt_Task->tp_Task.tc_SigRecvd |= SIGF_WAIT;
-                RemovePPC((struct Node*)currWait);
+                L_RemovePPC(PowerPCBase, (struct Node*)currWait);
             }
             else if (hi == -1)
             {
@@ -696,7 +800,7 @@ void TaskCheck(struct PrivatePPCBase* PowerPCBase)
         if ((currWTask->tp_Task.tc_State == TS_READY) || (currWTask->tp_Task.tc_SigWait & currWTask->tp_Task.tc_SigRecvd))
         {
             currWTask->tp_Task.tc_State = TS_READY;
-            RemovePPC((struct Node*)currWTask);
+            L_RemovePPC(PowerPCBase, (struct Node*)currWTask);
             //AddTailPPC((struct List*)&PowerPCBase->pp_ReadyTasks, (struct Node*)currWTask); //Enqueue on pri?
 
             /*
@@ -1232,7 +1336,7 @@ void DispatchPPC(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* myFrame)
     newTask->nt_Task.pt_Task.tp_Task.tc_SPUpper = (APTR)((ULONG)newTask->nt_Task.pt_Task.tp_StackMem + newTask->nt_Task.pt_Task.tp_StackSize);
     newTask->nt_Task.pt_Task.tp_Task.tc_SPReg   = (APTR)((ULONG)newTask->nt_Task.pt_Task.tp_Task.tc_SPUpper - 32);
 
-    NewListPPC((struct List*)&newTask->nt_Task.pt_Task.tp_Task.tc_MemEntry);
+    L_NewListPPC(PowerPCBase, (struct List*)&newTask->nt_Task.pt_Task.tp_Task.tc_MemEntry);
     newTask->nt_Task.pt_Task.tp_Task.tc_SigAlloc = myFrame->mf_Arg[1];
     PowerPCBase->pp_ThisPPCProc = (struct TaskPPC*)newTask;
 
@@ -1254,15 +1358,15 @@ void DispatchPPC(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* myFrame)
     newTask->nt_Task.pt_Task.tp_TaskPtr = &newTask->nt_TaskPtr;
     newTask->nt_TaskPtr.tptr_Task = (struct TaskPPC*)newTask;
     newTask->nt_TaskPtr.tptr_Node.ln_Name = newTask->nt_Task.pt_Task.tp_Task.tc_Node.ln_Name;
-    AddTailPPC((struct List*)&PowerPCBase->pp_AllTasks, (struct Node*)&newTask->nt_TaskPtr);
+    L_AddTailPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_AllTasks, (struct Node*)&newTask->nt_TaskPtr);
 
     PowerPCBase->pp_NumAllTasks += 1;
 
-    NewListPPC((struct List*)&newTask->nt_Task.pt_Task.tp_TaskPools);
-    NewListPPC((struct List*)&newTask->nt_Port.mp_IntMsg);
-    NewListPPC((struct List*)&newTask->nt_Port.mp_Port.mp_MsgList);
+    L_NewListPPC(PowerPCBase, (struct List*)&newTask->nt_Task.pt_Task.tp_TaskPools);
+    L_NewListPPC(PowerPCBase, (struct List*)&newTask->nt_Port.mp_IntMsg);
+    L_NewListPPC(PowerPCBase, (struct List*)&newTask->nt_Port.mp_Port.mp_MsgList);
     newTask->nt_Port.mp_Port.mp_SigBit = SIGB_DOS;
-    NewListPPC((struct List*)&newTask->nt_Port.mp_Semaphore.ssppc_SS.ss_WaitQueue);
+    L_NewListPPC(PowerPCBase, (struct List*)&newTask->nt_Port.mp_Semaphore.ssppc_SS.ss_WaitQueue);
     newTask->nt_Port.mp_Semaphore.ssppc_SS.ss_Owner = NULL;
     newTask->nt_Port.mp_Semaphore.ssppc_SS.ss_NestCount = 0;
     newTask->nt_Port.mp_Semaphore.ssppc_SS.ss_QueueCount = -1;
@@ -1295,12 +1399,12 @@ void SwitchPPC(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
     {
         if (!(currTask))
         {
-            if ((currTask = (struct TaskPPC*)RemHeadPPC((struct List*)&PowerPCBase->pp_NewTasks)) != NULL)
+            if ((currTask = (struct TaskPPC*)L_RemHeadPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_NewTasks)) != NULL)
             {
                 DispatchPPC(PowerPCBase, (struct MsgFrame*)currTask);
                 break;
             }
-            if ((currTask = (struct TaskPPC*)RemHeadPPC((struct List*)&PowerPCBase->pp_ReadyTasks)) != NULL)
+            if ((currTask = (struct TaskPPC*)L_RemHeadPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ReadyTasks)) != NULL)
             {
                 currTask->tp_Task.tc_State = TS_RUN;
                 priMarkRunning(currTask);
@@ -1317,10 +1421,10 @@ void SwitchPPC(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
         }
         if (currTask->tp_Task.tc_State == TS_REMOVED)
         {
-            AddTailPPC((struct List*)&PowerPCBase->pp_RemovedTasks, (struct Node*)currTask);
+            L_AddTailPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_RemovedTasks, (struct Node*)currTask);
             if (currTask->tp_Link.tl_Used)  //a handler's queued signal, off before its memory goes
             {
-                RemovePPC((struct Node*)&currTask->tp_Link);
+                L_RemovePPC(PowerPCBase, (struct Node*)&currTask->tp_Link);
                 currTask->tp_Link.tl_Used = 0;
             }
             currTask = NULL;
@@ -1331,6 +1435,18 @@ void SwitchPPC(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
         }
         else if (currTask->tp_Task.tc_State == TS_CHANGING)
         {
+            /*
+                The signal it is about to wait for may have come in after WaitPPC
+                tested tc_SigRecvd and before it stored TS_CHANGING: HandleMsgs set
+                TS_RUN, which WaitPPC then overwrote. Parked now, the task would only
+                be woken by the next TaskCheck, up to a quantum later. Keep it running.
+            */
+            if (currTask->tp_Task.tc_SigWait & currTask->tp_Task.tc_SigRecvd)
+            {
+                currTask->tp_Task.tc_State = TS_RUN;
+                break;
+            }
+
             currTask->tp_Task.tc_State = TS_WAIT;
             /*
              * WHEN THE WAIT BEGINS, powerpc.p:4930-4933 "mftbl r4 /
@@ -1346,7 +1462,7 @@ void SwitchPPC(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
              */
             currTask->tp_Timestamp2 = getTBL();
             //AddTailPPC((struct List*)&PowerPCBase->pp_WaitingTasks, (struct Node*)currTask); //fair
-            EnqueuePPC((struct List*)&PowerPCBase->pp_WaitingTasks, (struct Node*)currTask);   //priority
+            L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_WaitingTasks, (struct Node*)currTask);   //priority
             currTask = NULL;
             PowerPCBase->pp_ThisPPCProc = currTask;
         }
@@ -1357,7 +1473,7 @@ void SwitchPPC(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
              * priorities only against the READY head (:4643); a task arriving
              * from the 68k side goes through DispatchPPC either way.
              */
-            if ((currTask = (struct TaskPPC*)RemHeadPPC((struct List*)&PowerPCBase->pp_NewTasks)) != NULL)
+            if ((currTask = (struct TaskPPC*)L_RemHeadPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_NewTasks)) != NULL)
             {
                 struct TaskPPC* oldTask = PowerPCBase->pp_ThisPPCProc;
                 priLeaveRun(PowerPCBase, oldTask);
@@ -1384,7 +1500,7 @@ void SwitchPPC(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
                 struct TaskPPC* oldTask = PowerPCBase->pp_ThisPPCProc;
 
                 priLeaveRun(PowerPCBase, oldTask);
-                currTask = (struct TaskPPC*)RemHeadPPC((struct List*)&PowerPCBase->pp_ReadyTasks);
+                currTask = (struct TaskPPC*)L_RemHeadPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ReadyTasks);
                 oldTask->tp_Task.tc_State = TS_READY;
                 currTask->tp_Task.tc_State = TS_RUN;
                 priMarkRunning(currTask);
@@ -1600,6 +1716,9 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
     /* the task running at entry, so that the exit of an external interrupt can tell whether one was switched in (T1); only the pointer is read */
     struct TaskPPC* taskAtEntry = PowerPCBase->pp_ThisPPCProc;
 
+    /* set when a system call ran the scheduler (SC_CAUSEINT), see the decrementer below */
+    BOOL scheduledInSC = FALSE;
+
     PowerPCBase->pp_Quantum = PowerPCBase->pp_StdQuantum;
 
     /* Get the vector we are in, recaltulate the fields to match what's expected */
@@ -1613,12 +1732,18 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
         {
             struct MsgFrame* msgFrame;
 
-            kprintf("[PPC] VEC_EXTERNAL: %08x\n", iframe->if_Context.ec_UPC.ec_SRR0);
+            /* CausePPCInterrupt from the 68k: its flag was stored before the kick */
+            lwsync();
+            if (PowerPCBase->pp_ExternalInt68K)
+            {
+                PowerPCBase->pp_ExternalInt68K = 0;
+                /* ec_ExcID is already EXCF_INTERRUPT (vector 0x500) */
+                CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcInterrupt);
+            }
 
             while ((msgFrame = KGetMsgFramePPC(PowerPCBase)) != NULL)
             {
-                kprintf("[PPC] Adding msgFrame %08x to queue\n", msgFrame);
-                AddTailPPC((struct List*)&PowerPCBase->pp_MsgQueue, (struct Node*)msgFrame);
+                L_AddTailPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_MsgQueue, (struct Node*)msgFrame);
             }
 
             CPUStats(PowerPCBase);
@@ -1679,27 +1804,9 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
             CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcDecrementer);
 
             /*
-             * CauseInterrupt (E5): THE EXCF_INTERRUPT HANDLERS, AFTER THE
-             * DECREMENTER LIST. Only the external arms above ran
-             * pp_ExcInterrupt, so a handler set with EXCF_INTERRUPT was never
-             * called for CauseInterrupt, which arms this decrementer. The flag is
-             * cleared before the list runs, as WarpOS (powerpc.p:3949-3962) and
-             * 17.13b (setupppc.p:2528-2533), and the handlers see the exception
-             * ID they asked for: CommonExcHandler matches them by
-             * "ed_ExcID & ec_ExcID" (below) and _SmallExcHandler hands the
-             * handler that ID, so it is EXCF_INTERRUPT for the call and the
-             * decrementer's again after it. WarpOS runs the same list from
-             * Exception5 with XC_EXCID = EXCF_INTERRUPT (powerpc.p:6136-6168).
-             * CommonExcError returns for both IDs, so a list nobody is on adds
-             * no error window. CauseInterrupt waits for the flag.
-             */
-            if (PowerPCBase->pp_ExternalInt)
-            {
-                PowerPCBase->pp_ExternalInt = 0;
-                iframe->if_Context.ec_ExcID = EXCF_INTERRUPT;
-                CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcInterrupt);
-                iframe->if_Context.ec_ExcID = EXCF_DECREMENTER;
-            }
+                CauseInterrupt no longer goes through the decrementer: it runs the
+                EXCF_INTERRUPT handlers from a system call (SC_CAUSEINT, below).
+            */
 
             CPUStats(PowerPCBase);
 
@@ -1746,36 +1853,36 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
              */
             struct ExcData* eData;
 
-            while ((eData = (struct ExcData*)RemHeadPPC((struct List*)&PowerPCBase->pp_ReadyExc)) != NULL)
+            while ((eData = (struct ExcData*)L_RemHeadPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ReadyExc)) != NULL)
             {
                 if (eData->ed_ExcID & EXCF_MCHECK)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcMCheck, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcMCheck, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_DACCESS)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcDAccess, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcDAccess, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_IACCESS)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcIAccess, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcIAccess, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_INTERRUPT)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcInterrupt, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcInterrupt, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_ALIGN)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcAlign, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcAlign, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_PROGRAM)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcProgram, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcProgram, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_FPUN)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcFPUn, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcFPUn, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_DECREMENTER)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcDecrementer, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcDecrementer, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_SC)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcSystemCall, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcSystemCall, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_TRACE)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcTrace, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcTrace, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_PERFMON)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcPerfMon, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcPerfMon, (struct Node*)eData);
                 if (eData->ed_ExcID & EXCF_IABR)
-                    EnqueuePPC((struct List*)&PowerPCBase->pp_ExcIABR, (struct Node*)eData);
+                    L_EnqueuePPC(PowerPCBase, (struct List*)&PowerPCBase->pp_ExcIABR, (struct Node*)eData);
                 eData->ed_Flags |= EXCF_ACTIVE;
             }
 
-            while ((eData = (struct ExcData*)RemHeadPPC((struct List*)&PowerPCBase->pp_RemovedExc)) != NULL)
+            while ((eData = (struct ExcData*)L_RemHeadPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_RemovedExc)) != NULL)
             {
                 ULONG nodeAddr = (ULONG)&eData->ed_LastExc;
                 for (int i=0; i<12; i++)
@@ -1784,7 +1891,7 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
                     ULONG actNode = *((ULONG*)(nodeAddr));
                     if (actNode)
                     {
-                        RemovePPC((struct Node*)actNode);
+                        L_RemovePPC(PowerPCBase, (struct Node*)actNode);
                     }
                 }
                 struct ExcData* lastExc = eData->ed_LastExc;
@@ -1816,23 +1923,8 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
 
         case VEC_SYSTEMCALL:
         {
-            #if 0
             ULONG scReg = iframe->if_Context.ec_GPR[3];
 
-            /*
-             * r3 is a struct SysCall* only for OUR callers. The sc instruction
-             * is not ours alone: iFUSION issues it with 'HOST'/'SERV' in r3/r4
-             * and a selector in r5, and dereferencing that as a pointer faults
-             * inside the exception handler, which is fatal.
-             *
-             * So anything that is not plainly one of ours is handed to the
-             * registered handlers untouched, without being read through. The
-             * magic pair is recognised explicitly because it is a known
-             * caller; the null and alignment tests catch the obvious rest.
-             * This is not a full validity check -- an arbitrary aligned
-             * non-null value would still be dereferenced below -- but it
-             * removes the case that is known to occur.
-             */
             if ((scReg == 0) || (scReg & 3) ||
                 ((scReg == HOSTSERV_MAGIC_R3) &&
                  (iframe->if_Context.ec_GPR[4] == HOSTSERV_MAGIC_R4)))
@@ -1862,6 +1954,28 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
                     KSystemCall(PowerPCBase, sc);
                     break;
                 }
+                case SC_CAUSEINT:
+                {
+                    /*
+                        CauseInterrupt: the EXCF_INTERRUPT handlers see the ID they
+                        asked for, as on the decrementer path of WarpOS. A handler that
+                        signalled a task is acted on here, as after an external
+                        interrupt, unless the caller holds the mutex or Forbid.
+                    */
+                    iframe->if_Context.ec_ExcID = EXCF_INTERRUPT;
+                    CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcInterrupt);
+                    iframe->if_Context.ec_ExcID = EXCF_SC;
+
+                    if (!(PowerPCBase->pp_Mutex) && !(PowerPCBase->pp_FlagForbid))
+                    {
+                        HandleDeferred(PowerPCBase);
+                        HandleMsgs(PowerPCBase);
+                        TaskCheck(PowerPCBase);
+                        SwitchPPC(PowerPCBase, iframe);
+                        scheduledInSC = TRUE;
+                    }
+                    break;
+                }
                 default:
                 {
                     CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcSystemCall);
@@ -1869,19 +1983,52 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
                 }
             }
             break;
-            #else
-            union {
-                struct SysCall *sc;
-                uint32_t u32;
-            } sc;
-            sc.u32 = iframe->if_Context.ec_GPR[3];
-            kprintf("[PPC] SystemCall(%08x)\n", sc.u32);
-            iframe->if_Context.ec_GPR[3] = KSystemCall(PowerPCBase, sc.sc);
-            #endif
         }
+
+        case VEC_DATASTORAGE:
+        {
+            /* CommonExcHandler leaves the DSI to the caller: ABORT means a handler fixed it */
+            if (CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcDAccess) != EXCRETURN_ABORT)
+            {
+                CommonExcError(PowerPCBase, iframe);
+            }
+            break;
+        }
+
+        case VEC_INSTSTORAGE:
+        {
+            CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcIAccess);
+            break;
+        }
+
+        case VEC_ALIGNMENT:
+        {
+            CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcAlign);
+            break;
+        }
+
+        case VEC_FPUNAVAILABLE:
+        {
+            CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcFPUn);
+            break;
+        }
+
+        case VEC_MACHINECHECK:
+        {
+            CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcMCheck);
+            break;
+        }
+
+        case VEC_TRACE:
+        {
+            CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcTrace);
+            break;
+        }
+
         default:
         {
-            //CommonExcError(PowerPCBase, iframe);
+            CommonExcError(PowerPCBase, iframe);
+            break;
         }
     }
 
@@ -1911,26 +2058,32 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
     {
         setDEC(decShorten(PowerPCBase, PowerPCBase->pp_Quantum));
     }
-    else if (ExceptionVector == VEC_EXTERNAL)
+    else if ((ExceptionVector == VEC_EXTERNAL) || scheduledInSC)
     {
         decAfterExternal(PowerPCBase, taskAtEntry);
     }
 
-    /*
-        THE I-CACHE IS FLUSHED ONLY WHEN ANOTHER TASK (OR IDLE) RESUMES, as
-        the original kernel.s does: a program's first run (DispatchPPC), a
-        RunPPC waking a waiting task, a Run68K returning after a wait. An
-        exception that returns to the task it interrupted keeps the cache.
-        On Emu68 icbi drops translated code, so flushing on every exit threw
-        away the JIT cache at every decrementer tick and every syscall.
+    /* leaving to idle (from idle, or after the last task waited or crashed): fresh IdleLoop */
+    if (!(PowerPCBase->pp_ThisPPCProc))
+    {
+        ResetIdleFrame(PowerPCBase);
+    }
 
-        TODO: this is still more than needed. Code only changes when the
-        m68k side loads it, so flushing once per LoadSeg (a patched
-        dos.library LoadSeg on the m68k side, signalling the PPC), on RunPPC
-        and when a new PPC task is created should be sufficient, and task
-        switches would then not need to flush at all. Worth checking.
+    /*
+        THE I-CACHE (on Emu68: the PPC JIT's translations) IS FLUSHED ONLY WHEN THE
+        68k HAS LOADED CODE. Code only changes through dos.library's LoadSeg and
+        NewLoadSeg, which are patched on the 68k side to set pp_ICacheFlush68K and
+        kick the PPC; task switches keep the JIT cache. Code the PPC writes itself
+        is the program's business (SetCache(CACHE_ICACHEINV)), as on real hardware.
     */
-    return PowerPCBase->pp_ThisPPCProc != taskAtEntry;
+    /* cleared before the flush: a load that sets it again meanwhile is covered by this flush or the next */
+    if (PowerPCBase->pp_ICacheFlush68K)
+    {
+        PowerPCBase->pp_ICacheFlush68K = 0;
+        return 1;
+    }
+
+    return 0;
 }
 
 ULONG KSystemCall(struct PrivatePPCBase *PowerPCBase, struct SysCall *sc)
@@ -1954,6 +2107,17 @@ ULONG KSystemCall(struct PrivatePPCBase *PowerPCBase, struct SysCall *sc)
         case SC_SENDMSG:
         {
             KSendMsgFramePPC(PowerPCBase, (struct MsgFrame *)sc->sc_Arg[0]);
+            break;
+        }
+        case SC_SETCACHE:
+        {
+            /* from a handler, or a caller still using SystemCall */
+            L_SetCache(PowerPCBase, sc->sc_Arg[0], (APTR)sc->sc_Arg[1], sc->sc_Arg[2]);
+            break;
+        }
+        case SC_GETCPUSTATE:
+        {
+            /* no HID0, SDR1 or L2CR on Emu68; GetInfo does not read them */
             break;
         }
         default:
@@ -2001,99 +2165,74 @@ void KSendMsgFramePPC(struct PrivatePPCBase* PowerPCBase, struct MsgFrame* msgFr
     xring_kick_m68k();
 }
 
-#if 0
-
 /********************************************************************************************
 *
-*     Entry point to print an exception error in a window.
+*   An exception nobody claimed: report it to the m68k side and remove the task.
 *
 *********************************************************************************************/
 
-PPCKERNEL void CommonExcError(__reg("r3") struct PrivatePPCBase* PowerPCBase, __reg("r4") struct iframe* iframe)
+void CommonExcError(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
 {
-    if ((iframe->if_Context.ec_ExcID == EXCF_INTERRUPT) || (iframe->if_Context.ec_ExcID == EXCF_DECREMENTER)
-     || (iframe->if_Context.ec_ExcID == EXCF_TRACE)     || (iframe->if_Context.ec_ExcID == EXCF_PERFMON))
+    ULONG id = iframe->if_Context.ec_ExcID;
+
+    /* These lists are walked on every pass; nothing claiming them is no error */
+    if ((id == EXCF_INTERRUPT) || (id == EXCF_DECREMENTER) || (id == EXCF_TRACE) || (id == EXCF_PERFMON))
     {
         return;
     }
 
-    ULONG* errorData = (ULONG*)(PowerPCBase->pp_PPCMemBase + (ULONG)(FIFO_END + 0x100));
-    errorData[0]  = (ULONG)PowerPCBase->pp_ThisPPCProc->tp_Task.tc_Node.ln_Name;
-    errorData[1]  = (ULONG)PowerPCBase->pp_ThisPPCProc;
-    errorData[2]  = iframe->if_ExcNum;
-    errorData[3]  = iframe->if_Context.ec_UPC.ec_SRR0;
-    errorData[4]  = iframe->if_Context.ec_SRR1;
-    errorData[5]  = getMSR();
-    errorData[6]  = getHID0();
-    errorData[7]  = getPVR();
-    errorData[8]  = iframe->if_Context.ec_DAR;
-    errorData[9]  = iframe->if_Context.ec_DSISR;
-    errorData[10] = getSDR1();
-    errorData[11] = getDEC();
-    errorData[12] = getTBU();
-    errorData[13] = getTBL();
-    errorData[14] = iframe->if_Context.ec_XER;
-    errorData[15] = iframe->if_Context.ec_CR;
-    errorData[16] = iframe->if_Context.ec_FPSCR;
-    errorData[17] = iframe->if_Context.ec_LR;
-    errorData[18] = iframe->if_Context.ec_CTR;
-    errorData[19] = iframe->if_Context.ec_GPR[0];
-    errorData[20] = iframe->if_Context.ec_GPR[1];
-    errorData[21] = iframe->if_Context.ec_GPR[2];
-    errorData[22] = iframe->if_Context.ec_GPR[3];
-    errorData[23] = iframe->if_BATs[0].ba_ibatu;;
-    errorData[24] = iframe->if_BATs[0].ba_ibatl;
-    errorData[25] = iframe->if_Context.ec_GPR[4];
-    errorData[26] = iframe->if_Context.ec_GPR[5];
-    errorData[27] = iframe->if_Context.ec_GPR[6];
-    errorData[28] = iframe->if_Context.ec_GPR[7];
-    errorData[29] = iframe->if_BATs[1].ba_ibatu;
-    errorData[30] = iframe->if_BATs[1].ba_ibatl;
-    errorData[31] = iframe->if_Context.ec_GPR[8];
-    errorData[32] = iframe->if_Context.ec_GPR[9];
-    errorData[33] = iframe->if_Context.ec_GPR[10];
-    errorData[34] = iframe->if_Context.ec_GPR[11];
-    errorData[35] = iframe->if_BATs[2].ba_ibatu;
-    errorData[36] = iframe->if_BATs[2].ba_ibatl;
-    errorData[37] = iframe->if_Context.ec_GPR[12];
-    errorData[38] = iframe->if_Context.ec_GPR[13];
-    errorData[39] = iframe->if_Context.ec_GPR[14];
-    errorData[40] = iframe->if_Context.ec_GPR[15];
-    errorData[41] = iframe->if_BATs[3].ba_ibatu;
-    errorData[42] = iframe->if_BATs[3].ba_ibatl;
-    errorData[43] = iframe->if_Context.ec_GPR[16];
-    errorData[44] = iframe->if_Context.ec_GPR[17];
-    errorData[45] = iframe->if_Context.ec_GPR[18];
-    errorData[46] = iframe->if_Context.ec_GPR[19];
-    errorData[47] = iframe->if_BATs[0].ba_dbatu;
-    errorData[48] = iframe->if_BATs[0].ba_dbatl;
-    errorData[49] = iframe->if_Context.ec_GPR[20];
-    errorData[50] = iframe->if_Context.ec_GPR[21];
-    errorData[51] = iframe->if_Context.ec_GPR[22];
-    errorData[52] = iframe->if_Context.ec_GPR[23];
-    errorData[53] = iframe->if_BATs[1].ba_dbatu;
-    errorData[54] = iframe->if_BATs[1].ba_dbatl;
-    errorData[55] = iframe->if_Context.ec_GPR[24];
-    errorData[56] = iframe->if_Context.ec_GPR[25];
-    errorData[57] = iframe->if_Context.ec_GPR[26];
-    errorData[58] = iframe->if_Context.ec_GPR[27];
-    errorData[59] = iframe->if_BATs[2].ba_dbatu;
-    errorData[60] = iframe->if_BATs[2].ba_dbatl;
-    errorData[61] = iframe->if_Context.ec_GPR[28];
-    errorData[62] = iframe->if_Context.ec_GPR[29];
-    errorData[63] = iframe->if_Context.ec_GPR[30];
-    errorData[64] = iframe->if_Context.ec_GPR[31];
-    errorData[65] = iframe->if_BATs[3].ba_dbatu;
-    errorData[66] = iframe->if_BATs[3].ba_dbatl;
+    struct TaskPPC* crashTask = PowerPCBase->pp_ThisPPCProc;
+    struct PPCCrashInfo* ci = PowerPCBase->pp_CrashInfo;
+
+    /*
+        One full report at a time. A crash before the m68k has printed the previous
+        one is still reported, with the essentials carried in the frame below.
+        The ring push in KSendMsgFramePPC releases the buffer contents.
+    */
+    if ((ci) && (!ci->ci_Busy))
+    {
+        ci->ci_Task     = (ULONG)crashTask;
+        ci->ci_TaskName = (crashTask) ? (ULONG)crashTask->tp_Task.tc_Node.ln_Name : 0;
+        ci->ci_ExcNum   = iframe->if_ExcNum;
+        L_CopyMemPPC(PowerPCBase, &iframe->if_Context, &ci->ci_Context, sizeof(struct EXCContext));
+        ci->ci_Busy     = 1;
+    }
 
     struct MsgFrame* myFrame = KCreateMsgFramePPC(PowerPCBase);
     myFrame->mf_Identifier = ID_CRSH;
+    myFrame->mf_Arg[0] = (ULONG)crashTask;
+    myFrame->mf_Arg[1] = iframe->if_ExcNum;
+    myFrame->mf_Arg[2] = iframe->if_Context.ec_UPC.ec_SRR0;
     KSendMsgFramePPC(PowerPCBase, myFrame);
 
-    PowerPCBase->pp_ThisPPCProc->tp_Task.tc_State = TS_REMOVED;
-    PowerPCBase->pp_ThisPPCProc->tp_Flags |= TASKPPCF_CRASHED;
-    RemovePPC((struct Node*)PowerPCBase->pp_ThisPPCProc->tp_TaskPtr);
+    /*
+        Tell the 68k mirror, if the task has one. For a task started by RunPPC it is
+        the caller, waiting in WaitForPPC: RunPPC returns PPERR_MISCERR and the
+        mirror is removed, so the next RunPPC starts a fresh PPC task. A mirror the
+        master process created for a PPC-created task ends, as on ID_END.
+    */
+    struct MsgPort* mirrorPort = (crashTask) ? ((struct PrivateTask*)crashTask)->pt_MirrorPort : NULL;
+
+    if (mirrorPort)
+    {
+        struct MsgFrame* failFrame = KCreateMsgFramePPC(PowerPCBase);
+        failFrame->mf_Identifier = ID_FAIL;
+        failFrame->mf_MirrorPort = mirrorPort;
+        failFrame->mf_PPCTask    = crashTask;
+        KSendMsgFramePPC(PowerPCBase, failFrame);
+    }
+
+    if (crashTask)          /* with no task there is nothing to tear down */
+    {
+        crashTask->tp_Task.tc_State = TS_REMOVED;
+        crashTask->tp_Flags |= TASKPPCF_CRASHED;
+        if (crashTask->tp_TaskPtr)
+        {
+            L_RemovePPC(PowerPCBase, (struct Node*)crashTask->tp_TaskPtr);
+            crashTask->tp_TaskPtr = NULL;
+            PowerPCBase->pp_NumAllTasks -= 1;
+        }
+    }
+
     SwitchPPC(PowerPCBase, iframe);
 }
-
-#endif

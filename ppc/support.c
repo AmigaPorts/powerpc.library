@@ -157,10 +157,18 @@ double my_pow10(int exp)
     else return 0;
 }
 
-asm(".globl HaltError   \n"
-"HaltError:     mr 0, 3 \n"
+asm(".globl HaltErrorCrash\n"
+"HaltErrorCrash: mr 0, 3 \n"
 "               .long 0 \n"
 );
+
+void __attribute__((noreturn)) HaltErrorCrash(ULONG);
+
+void __attribute__((noreturn)) HaltError(ULONG err)
+{
+    kprintf("[PPC] Dying on HaltError %08x\n", err);
+    HaltErrorCrash(err);
+}
 
 int my_log10(double v)
 {
@@ -564,7 +572,9 @@ void putByte(void *vdata, char c)
 {
     struct PutCharData *data = (struct PutCharData*)vdata;
     data->buffer[data->position++] = c;
-    if (c == 0 || data->position == sizeof(data->buffer)) {
+    /* a full buffer is handed over one byte early and terminated: Emu68 prints up to the NUL */
+    if (c == 0 || data->position == sizeof(data->buffer) - 1) {
+        data->buffer[data->position] = 0;
         *(char**)0xbfff04 = data->buffer;
         data->position = 0;
     }
@@ -908,7 +918,7 @@ asm("   .globl FinalCalc                        \n"
 "                                               \n"
 "       stw     %%r4,%[WAITTIME_UPPER](%%r8)    \n"
 "       stw     %%r5,%[WAITTIME_LOWER](%%r8)    \n"
-"       mfctr   %%r9                            \n"
+"       mtctr   %%r9                            \n"
 "       blr                                     \n"
 :
 :[WAITTIME_UPPER]"i"(__builtin_offsetof(struct WaitTime, wt_TimeUpper)),

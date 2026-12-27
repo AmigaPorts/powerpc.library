@@ -18,6 +18,12 @@
 
 XRING_DEFINE_KICK_PPC
 
+#define D(x) /* x */
+
+#ifndef DTRACE
+#define DTRACE(x) /* x */
+#endif
+
 struct MsgFrame *CreateMsgFrameNoClear(struct PrivatePPCBase *PPCBase)
 {
     struct ExecBase *SysBase = PPCBase->pp_Public.PPC_SysLib;
@@ -35,7 +41,7 @@ struct MsgFrame *CreateMsgFrameNoClear(struct PrivatePPCBase *PPCBase)
 
     Enable();
 
-    bug("[PPC] Created MsgFrame %08lx\n", (ULONG)msgFrame);
+    D(bug("[PPC] Created MsgFrame %08lx\n", (ULONG)msgFrame));
 
     return msgFrame;
 }
@@ -73,7 +79,7 @@ struct MsgFrame* GetMsgFrame(struct PrivatePPCBase* PPCBase)
     msgFrame = mf_get(&PPCBase->pp_MFSelf);
     Enable();
 
-    bug("[PPC] GetMsgFrame %08lx\n", (ULONG)msgFrame);
+    D(bug("[PPC] GetMsgFrame %08lx\n", (ULONG)msgFrame));
 
     return msgFrame;
 }
@@ -82,7 +88,7 @@ void SendMsgFrame(struct PrivatePPCBase* PPCBase, struct MsgFrame* msgFrame)
 {
     struct ExecBase *SysBase = PPCBase->pp_Public.PPC_SysLib;
 
-    bug("[PPC] SendMsgFrame %08lx\n", (ULONG)msgFrame);
+    D(bug("[PPC] SendMsgFrame %08lx\n", (ULONG)msgFrame));
 
     Disable();
     mf_send(&PPCBase->pp_MFSelf, msgFrame);
@@ -95,7 +101,7 @@ void FreeMsgFrame(struct PrivatePPCBase* PPCBase, struct MsgFrame* msgFrame)
 {
     struct ExecBase *SysBase = PPCBase->pp_Public.PPC_SysLib;
 
-    bug("[PPC] FreeMsgFrame %08lx\n", (ULONG)msgFrame);
+    D(bug("[PPC] FreeMsgFrame %08lx\n", (ULONG)msgFrame));
     
     Disable();
     mf_free(&PPCBase->pp_MFSelf, msgFrame);

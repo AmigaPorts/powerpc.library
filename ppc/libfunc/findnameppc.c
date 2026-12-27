@@ -18,8 +18,6 @@
 #include <stddef.h>
 #include "../support.h"
 
-#define DFUNC(x) x
-
 struct Node * L_FindNamePPC(struct PPCBase *, struct List *list, STRPTR name)
 {
     DFUNC(kprintf("[PPC] powerpc.library/FindNamePPC(%08x, '%s')\n", list, name));
@@ -32,6 +30,7 @@ struct Node * L_FindNamePPC(struct PPCBase *, struct List *list, STRPTR name)
         if (strcmp(node->ln_Name, (const char *)name) == 0) {
             return node;
         }
+        node = next;
     }
 
     return NULL;
