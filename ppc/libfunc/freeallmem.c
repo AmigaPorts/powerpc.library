@@ -20,12 +20,10 @@
 #include "../../src/libstructs.h"
 
 /*
-    Frees everything the calling task allocated with AllocVecPPC (WarpOS semantics;
-    Dennis' library leaves it empty). AllocVecPPC allocates from per-task pools on
-    tp_TaskPools, created with puddle size 0x80200 and threshold 0x40020 (see
-    allocvecppc.c), so deleting those pools frees all its blocks. A pool the program
-    created itself with exactly these sizes would go too -- AllocVecPPC already takes
-    such a pool as its own today.
+    Deletes every pool of the calling task, as WarpOS does (Dennis' library leaves 
+    it empty). That frees all AllocVecPPC memory, which comes from the task's pools
+    on tp_TaskPools (allocvecppc.c), and the pools the program created itself with
+    CreatePoolPPC as well.
 */
 void L_FreeAllMem(struct PrivatePPCBase* PowerPCBase)
 {
@@ -36,10 +34,7 @@ void L_FreeAllMem(struct PrivatePPCBase* PowerPCBase)
 
     while ((nextPool = (struct poolHeader*)currPool->ph_Node.mln_Succ) != NULL)
     {
-        if ((currPool->ph_ThresholdSize == 0x40020) && (currPool->ph_PuddleSize == 0x80200))
-        {
-            L_DeletePoolPPC(PowerPCBase, currPool);
-        }
+        L_DeletePoolPPC(PowerPCBase, currPool);
         currPool = nextPool;
     }
 }

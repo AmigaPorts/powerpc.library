@@ -68,8 +68,22 @@ void MirrorTask(void)
 
     myTask->tc_Flags &= ~TF_PPC;
 
+    /*
+        The list entry before the port. The interrupt delivers frames only to a port
+        with an entry on pp_MirrorList (MirrorPortAlive), so a mirror without one would
+        never receive anything, not even its ID_END. It ends here instead, as on a
+        failed CreateMsgPort.
+    */
+    if (!(myMirror = (struct MirrorTask*)AllocVec(sizeof(struct MirrorTask),
+                                                  (MEMF_PUBLIC | MEMF_CLEAR))))
+    {
+        ((struct Process*)myTask)->pr_CurrentDir = startDir;
+        return;
+    }
+
     if (!(mirrorPort = CreateMsgPort()))
     {
+        FreeVec(myMirror);
         ((struct Process*)myTask)->pr_CurrentDir = startDir;
         return;
     }
@@ -81,20 +95,16 @@ void MirrorTask(void)
         PutMsg(mirrorPort, (struct Message*)myFrame);
     }
 
-    if (myMirror = (struct MirrorTask*)AllocVec(sizeof(struct MirrorTask),
-                                                (MEMF_PUBLIC | MEMF_CLEAR)))
-    {
-        myMirror->mt_Task    = myTask;
-        myMirror->mt_Port    = mirrorPort;
-        myMirror->mt_PPCTask = myFrame ? myFrame->mf_PPCTask : NULL;
+    myMirror->mt_Task    = myTask;
+    myMirror->mt_Port    = mirrorPort;
+    myMirror->mt_PPCTask = myFrame ? myFrame->mf_PPCTask : NULL;
 
-        Disable();
+    Disable();
 
-        AddHead((struct List*)&PowerPCBase->pp_MirrorList,
-                (struct Node*)myMirror);
+    AddHead((struct List*)&PowerPCBase->pp_MirrorList,
+            (struct Node*)myMirror);
 
-        Enable();
-    }
+    Enable();
 
     ULONG andTemp = ~(0xfff + (1 << (ULONG)mirrorPort->mp_SigBit));
 
@@ -116,7 +126,22 @@ void MirrorTask(void)
                     myTask->tc_SigRecvd |= myFrame->mf_Signals;
                     myFrame->mf_MirrorPort = mirrorPort;
 
+                    myMirror->mt_Nest++;
                     Run68KCode(SysBase, &myFrame->mf_PPCArgs);
+                    myMirror->mt_Nest--;
+
+                    /* the PPC task crashed in a RunPPC made from this call: it ends this
+                     * mirror, as ID_FAIL does (WaitForPPC marked the entry and left it to us) */
+                    if (myMirror->mt_Failed)
+                    {
+                        FreeMsgFrame(PowerPCBase, myFrame);
+                        Disable();
+                        Remove((struct Node*)myMirror);
+                        Enable();
+                        FreeVec(myMirror);
+                        ((struct Process*)myTask)->pr_CurrentDir = startDir;
+                        return;
+                    }
 
                     /* not cleared: the copy below overwrites all 192 bytes (G1 D) */
                     struct MsgFrame* doneFrame = CreateMsgFrameNoClear(PowerPCBase);

@@ -91,7 +91,24 @@ LONG L_WaitForPPC(REGARG(struct PPCArgs* PPStruct, "a0"), REGARG(struct PrivateP
                     thisTask->tc_SigRecvd |= myFrame->mf_Signals;
                     myMirror->mt_PPCTask = myFrame->mf_PPCTask;
 
+                    myMirror->mt_Nest++;
                     Run68KCode(SysBase, &myFrame->mf_PPCArgs);
+                    myMirror->mt_Nest--;
+
+                    /*
+                        The PPC task crashed in a RunPPC made from this 68k call. That call
+                        found this entry (FindMirror) and left it to the outermost level,
+                        the only one that may free it. No ID_DONE: the task is gone.
+                    */
+                    if (myMirror->mt_Failed)
+                    {
+                        FreeMsgFrame(PowerPCBase, myFrame);
+                        if (!myMirror->mt_Nest)
+                        {
+                            commonRemTask(NULL, 1, SysBase);
+                        }
+                        return (PPERR_MISCERR);
+                    }
 
                     /* not cleared: the copy below overwrites all 192 bytes (G1 D) */
                     struct MsgFrame* doneFrame = CreateMsgFrameNoClear(PowerPCBase);
@@ -128,7 +145,15 @@ LONG L_WaitForPPC(REGARG(struct PPCArgs* PPStruct, "a0"), REGARG(struct PrivateP
                         call; the next RunPPC of this process starts a fresh PPC task.
                     */
                     FreeMsgFrame(PowerPCBase, myFrame);
-                    commonRemTask(NULL, 1, SysBase);
+                    /* inside a Run68K call the entry is the outer call's too: only mark it */
+                    if (myMirror->mt_Nest)
+                    {
+                        myMirror->mt_Failed = 1;
+                    }
+                    else
+                    {
+                        commonRemTask(NULL, 1, SysBase);
+                    }
                     return (PPERR_MISCERR);
                 }
                 else if (myFrame->mf_Identifier == ID_END)

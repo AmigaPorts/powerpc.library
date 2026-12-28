@@ -60,6 +60,8 @@ struct MirrorTask {
     struct Task *       mt_Task;
     struct MsgPort *    mt_Port;
     ULONG               mt_Flags;
+    ULONG               mt_Nest;        /* Run68K calls in progress: a RunPPC inside one reuses this entry */
+    ULONG               mt_Failed;      /* the PPC task crashed in such an inner RunPPC */
 };
 
 /* Zero page shortcuts */
