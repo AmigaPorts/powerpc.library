@@ -296,9 +296,6 @@ void Start()
 
     xring_kick_m68k();
 
-    msr = getMSR();
-    setMSR(msr | MSR_EE);
-
     struct MsgFrame *msg = KCreateMsgFramePPC(PowerPCBase);
     msg->mf_Identifier = ID_SIG;
     msg->mf_Arg[0] = (ULONG)PowerPCBase->pp_MasterProcess;
@@ -307,6 +304,17 @@ void Start()
     KSendMsgFramePPC(PowerPCBase, msg);
 
     kprintf("[PPC] Packet sent\n");
+
+    /*
+        EE ONLY NOW, WITH NOTHING OF Start() LEFT TO DO. An interrupt taken here
+        leaves with no task running, and the exit then resumes the fresh idle frame
+        (ResetIdleFrame), not this code. The decrementer armed in LibBaseSetup
+        expires after 5 ms, and the kprintf calls above can take longer: with EE
+        switched on before the ID_SIG was sent, that was enough to lose it, and the
+        m68k side waited for ever in "Waiting for signal from interrupt".
+    */
+    msr = getMSR();
+    setMSR(msr | MSR_EE);
 
     IdleLoop();
 }

@@ -105,6 +105,14 @@ int OnInterrupt(REGARG(struct PrivatePPCBase *PPCBase, "a1"))
                 case ID_FPPC:
                 {
                     struct MsgPort* replyPort = msgFrame->mf_Message.mn_ReplyPort;
+
+                    /* RunPPC's reply goes to the caller's mirror port too: a caller that
+                     * ended without WaitForPPC after an asynchronous RunPPC has deleted it */
+                    if (!MirrorPortAlive(PPCBase, replyPort))
+                    {
+                        FreeMsgFrame(PPCBase, msgFrame);
+                        break;
+                    }
                     /* assign, keeping the caller's port bit -- Sonnet's
                         * MsgFPPC, powerpc.s:2546 */
                     struct Task* sigTask = replyPort->mp_SigTask;
