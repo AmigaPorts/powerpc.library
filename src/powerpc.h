@@ -28,8 +28,15 @@
 #include "msgframe.h"
 
 #define PPC_PRIORITY     0
-#define PPC_VERSION      17
-#define PPC_REVISION     15
+
+/*
+    PPC_VERSION and PPC_REVISION come from project(powerpc VERSION major.minor) in
+    CMakeLists.txt, like the $VER string (cmake/verstring.cmake). Only the m68k side
+    uses them (RomTag, lib_Version, lib_Revision); the PPC ROM is built without.
+*/
+#if defined(__mc68000__) && (!defined(PPC_VERSION) || !defined(PPC_REVISION))
+#error "PPC_VERSION and PPC_REVISION must be set by the build (CMakeLists.txt)"
+#endif
 
 /* Crash report, written by the PPC kernel, printed and released by the m68k side */
 struct PPCCrashInfo {

@@ -73,6 +73,8 @@ target_compile_options(powerpc.library PRIVATE -Os -m68040 -fomit-frame-pointer)
 target_compile_definitions(powerpc.library PRIVATE 
     VERSION_STRING="${VERSTRING}"
     GIT_HASH=0x${GIT_HASH}
+    PPC_VERSION=${PROJECT_VERSION_MAJOR}
+    PPC_REVISION=${PROJECT_VERSION_MINOR}
 )
 target_include_directories(powerpc.library PRIVATE include)
 target_link_libraries(powerpc.library devicetree amiga)
