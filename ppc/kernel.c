@@ -34,7 +34,7 @@
 #include "libfunc.h"
 
 /* DEBUG: log every change of the FPU owner (lazy FPU; one line per exchange) */
-#define DEBUG_LAZY_FPU 1
+#define DEBUG_LAZY_FPU 0
 
 static const ULONG NiceTable[] = { 
     16777216,18615487,20655176,22918352,25429504,
