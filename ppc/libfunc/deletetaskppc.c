@@ -32,6 +32,7 @@
 #include "../support.h"
 #include "../../src/powerpc.h"
 #include "../../src/constants.h"
+#include "../kernel.h"
 
 #define TASKPTR_AT      ((sizeof(struct PrivateTask) + 3) & ~3UL)
 
@@ -165,6 +166,20 @@ void L_DeleteTaskPPC(struct PrivatePPCBase* PowerPCBase, struct TaskPPC* PPCtask
 
         PowerPCBase->pp_FlagWait--;
         L_RemovePPC(PowerPCBase, (struct Node*)PPCtask);
+
+        /*
+            Lazy FPU: a task that is not running may still own the FP registers. Only
+            the kernel changes pp_FPUOwner: a test and clear here could be split by a
+            task switch, and a task that claimed the FPU in between would lose it
+            without its registers being saved.
+        */
+        {
+            struct SysCall sc;
+            sc.sc_Function = SC_FPUDISOWN;
+            sc.sc_Arg[0] = (ULONG)PPCtask;
+            CallKernel(PowerPCBase, &sc);
+        }
+
         L_AddTailPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_RemovedTasks, (struct Node*)PPCtask);
         PPCtask->tp_Task.tc_State = TS_REMOVED;
         FreeMutexPPC(&PowerPCBase->pp_Mutex);

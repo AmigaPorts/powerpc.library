@@ -33,6 +33,9 @@
 #include "prirule.h"
 #include "libfunc.h"
 
+/* DEBUG: log every change of the FPU owner (lazy FPU; one line per exchange) */
+#define DEBUG_LAZY_FPU 1
+
 static const ULONG NiceTable[] = { 
     16777216,18615487,20655176,22918352,25429504,
     28215802,31307392,34737726,38543921,42767158,
@@ -90,10 +93,12 @@ void initSema(struct PrivatePPCBase* PowerPCBase, struct SignalSemaphorePPC* Sem
     until one pass takes at least 100 ms (the short passes also get the loop
     translated), then two more passes of that length; the best of the long
     passes counts. Rounded to 50 MHz below 1 GHz and to 100 MHz above, so the
-    value stays the same from boot to boot. Measured once, by Kryten
-    (systemstart.c) after the boot: during the boot the busy 68k side slowed the
-    loop by about 10% and the value fell on the other side of a rounding step.
-    The decrementer interrupts Kryten every 5 ms; best of three keeps that out.
+    value stays the same from boot to boot. Measured once, in Start() before the
+    m68k side is told the PPC is up: the PPC is started on the first OpenLibrary
+    (process.c), and that opener may call GetInfo right away. EE is still off
+    there, so no decrementer interrupt falls into a pass. (It used to run in
+    Kryten, because during the Kickstart boot the busy 68k side slowed the loop by
+    about 10%; the start is no longer part of that boot.)
 */
 ULONG MeasureCPUClock(ULONG tbclock)
 {
@@ -207,6 +212,7 @@ void LibBaseSetup(struct PrivatePPCBase *PowerPCBase)
     ULONG quantum = tbclock / 200;   /* 5ms */
 
     PowerPCBase->pp_LowActivityPriOffset = 0;
+    PowerPCBase->pp_FPUOwner = NULL;
 
     PowerPCBase->pp_StdQuantum = quantum;
     PowerPCBase->pp_BusClock = 4 * tbclock;
@@ -276,6 +282,16 @@ void Start()
     PatchLVOTable(&PowerPCBase->pp_Public);
 
     mf_side_init(&PowerPCBase->pp_MFSelf, shared, (struct MsgFrame *)boot->ppc_pool, boot->ppc_frames);
+
+    /*
+        GETINFO_CPUCLOCK: before the ID_SIG, so the first opener finds it set, and
+        before LibBaseSetup arms the decrementer. With EE off, an expired decrementer
+        stays pending for the whole measurement; that is the suspected reason for
+        50 MHz in QEMU (200-300 when Kryten measured). Since the reset the
+        decrementer is stopped (PPC_ExecutionLoop.cpp), so nothing is pending here.
+    */
+    PowerPCBase->pp_CPUSpeed = MeasureCPUClock(getCNTFRQ());
+    kprintf("[PPC] CPU clock (G3 equivalent): %d MHz\n", PowerPCBase->pp_CPUSpeed / 1000000);
 
     LibBaseSetup(PowerPCBase);
 
@@ -352,6 +368,220 @@ static BOOL excTimedDue(struct ExcData* excData, struct iframe* iframe)
 
 void CommonExcError(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe);
 
+/*
+    LAZY FPU (ENV:powerpc/LazyFPU, pp_LazyFPU)
+
+    StoreFrame and LoadFrame leave FPRs and FPSCR alone, ExceptionEntry does not
+    switch FP on. The registers belong to pp_FPUOwner; their copy in the owner's
+    frame is stale. Only the owner runs with MSR[FP] set (set and cleared on every
+    switch-in, end of Exception_Entry); any other task traps on its first FP
+    instruction, and KFPUClaim moves the registers over.
+
+    THE KERNEL ITSELF USES NO FP. With FP off in exception context, an FP instruction
+    there would raise the FP unavailable exception inside an exception, which is not
+    recoverable (SPRG0/1 are overwritten). The disassembly of the ROM shows FP only in
+    the frame code, RunCPP (task context) and the %f path of vkprintf_pc; no kernel
+    kprintf uses %f. Code that needs FP in exception context, and user code called
+    from there, goes through KFPUCallout first.
+
+    The register lists below have no clobbers on purpose: declaring f14-f31 would make
+    GCC save and restore them in the prologue and epilogue, undoing the load. The
+    kernel holds no values in FP registers (see above).
+*/
+static inline void FPUOn(void)
+{
+    setMSR(getMSR() | MSR_FP);
+}
+
+static void SaveFPU(struct EXCContext *ec)
+{
+    ULONG fpscr[2];
+
+    asm volatile(
+"       stfd    0, 0(%0)  \n"
+"       stfd    1, 8(%0)  \n"
+"       stfd    2, 16(%0)  \n"
+"       stfd    3, 24(%0)  \n"
+"       stfd    4, 32(%0)  \n"
+"       stfd    5, 40(%0)  \n"
+"       stfd    6, 48(%0)  \n"
+"       stfd    7, 56(%0)  \n"
+"       stfd    8, 64(%0)  \n"
+"       stfd    9, 72(%0)  \n"
+"       stfd    10, 80(%0)  \n"
+"       stfd    11, 88(%0)  \n"
+"       stfd    12, 96(%0)  \n"
+"       stfd    13, 104(%0)  \n"
+"       stfd    14, 112(%0)  \n"
+"       stfd    15, 120(%0)  \n"
+"       stfd    16, 128(%0)  \n"
+"       stfd    17, 136(%0)  \n"
+"       stfd    18, 144(%0)  \n"
+"       stfd    19, 152(%0)  \n"
+"       stfd    20, 160(%0)  \n"
+"       stfd    21, 168(%0)  \n"
+"       stfd    22, 176(%0)  \n"
+"       stfd    23, 184(%0)  \n"
+"       stfd    24, 192(%0)  \n"
+"       stfd    25, 200(%0)  \n"
+"       stfd    26, 208(%0)  \n"
+"       stfd    27, 216(%0)  \n"
+"       stfd    28, 224(%0)  \n"
+"       stfd    29, 232(%0)  \n"
+"       stfd    30, 240(%0)  \n"
+"       stfd    31, 248(%0)  \n"
+"       mffs    0           \n"
+"       stfd    0, 0(%1)    \n"
+    :: "b"(ec->ec_FPR), "b"(fpscr) : "memory");
+
+    ec->ec_FPSCR = fpscr[1];
+}
+
+static void LoadFPU(struct EXCContext *ec)
+{
+    ULONG fpscr[2] = { 0, ec->ec_FPSCR };
+
+    asm volatile(
+"       lfd     0, 0(%1)    \n"
+"       mtfsf   0xff, 0     \n"
+"       lfd     0, 0(%0)  \n"
+"       lfd     1, 8(%0)  \n"
+"       lfd     2, 16(%0)  \n"
+"       lfd     3, 24(%0)  \n"
+"       lfd     4, 32(%0)  \n"
+"       lfd     5, 40(%0)  \n"
+"       lfd     6, 48(%0)  \n"
+"       lfd     7, 56(%0)  \n"
+"       lfd     8, 64(%0)  \n"
+"       lfd     9, 72(%0)  \n"
+"       lfd     10, 80(%0)  \n"
+"       lfd     11, 88(%0)  \n"
+"       lfd     12, 96(%0)  \n"
+"       lfd     13, 104(%0)  \n"
+"       lfd     14, 112(%0)  \n"
+"       lfd     15, 120(%0)  \n"
+"       lfd     16, 128(%0)  \n"
+"       lfd     17, 136(%0)  \n"
+"       lfd     18, 144(%0)  \n"
+"       lfd     19, 152(%0)  \n"
+"       lfd     20, 160(%0)  \n"
+"       lfd     21, 168(%0)  \n"
+"       lfd     22, 176(%0)  \n"
+"       lfd     23, 184(%0)  \n"
+"       lfd     24, 192(%0)  \n"
+"       lfd     25, 200(%0)  \n"
+"       lfd     26, 208(%0)  \n"
+"       lfd     27, 216(%0)  \n"
+"       lfd     28, 224(%0)  \n"
+"       lfd     29, 232(%0)  \n"
+"       lfd     30, 240(%0)  \n"
+"       lfd     31, 248(%0)  \n"
+    :: "b"(ec->ec_FPR), "b"(fpscr) : "memory");
+}
+
+static inline struct EXCContext *TaskContext(struct TaskPPC *task)
+{
+    return &((struct iframe *)task->tp_ContextMem)->if_Context;
+}
+
+/*
+    pp_FPUOwner IS NOT TRUSTED BLINDLY: before the registers are saved into the owner's
+    frame, the owner must still look like a live PPC task. A task leaving for good is
+    disowned (KFPUDisown), so a failing check means a path that was missed; the
+    registers are then dropped, not written into memory that may be reused already.
+    pp_AllTasks cannot be walked here: it is changed in task context under
+    pp_SemTaskList, which the kernel cannot take. The checks use the task alone:
+    every removal (DeleteTaskPPC, CommonExcError) clears tp_TaskPtr, and creation
+    sets the back pointer before the task can run.
+*/
+static BOOL KFPUOwnerValid(struct TaskPPC *owner)
+{
+    struct TaskPtr *tptr;
+
+    if (((ULONG)owner & 3) || (owner->tp_Task.tc_Node.ln_Type != NT_PPCTASK))
+        return FALSE;
+    if (owner->tp_Task.tc_State == TS_REMOVED)
+        return FALSE;
+    tptr = (struct TaskPtr *)owner->tp_TaskPtr;
+    if ((tptr == NULL) || ((ULONG)tptr & 1) || (tptr->tptr_Task != owner))
+        return FALSE;
+    if ((owner->tp_ContextMem == NULL) || ((ULONG)owner->tp_ContextMem & 3))
+        return FALSE;
+
+    return TRUE;
+}
+
+/* The owner's registers go to its frame, if the owner still checks out */
+static void KFPUSaveOwner(struct TaskPPC *owner)
+{
+    if (KFPUOwnerValid(owner))
+    {
+        SaveFPU(TaskContext(owner));
+        TaskContext(owner)->ec_SRR1 &= ~MSR_FP;
+    }
+    else
+    {
+        kprintf("[PPC] FPU: owner %08x is no live task any more, its FP registers are dropped\n", (ULONG)owner);
+    }
+}
+
+/* FP unavailable exception of a task: the registers become its own */
+static void KFPUClaim(struct PrivatePPCBase *PowerPCBase, struct TaskPPC *task)
+{
+    struct TaskPPC *owner = PowerPCBase->pp_FPUOwner;
+
+    if (owner == task)
+        return;
+
+    FPUOn();
+
+    if (owner)
+        KFPUSaveOwner(owner);
+
+    LoadFPU(TaskContext(task));
+    PowerPCBase->pp_FPUOwner = task;
+
+#if DEBUG_LAZY_FPU
+    kprintf("[PPC] FPU: '%s' takes over from '%s'\n",
+            task->tp_Task.tc_Node.ln_Name,
+            owner ? owner->tp_Task.tc_Node.ln_Name : "(none)");
+#endif
+}
+
+/*
+    The owner's registers go back to its frame, and nobody owns them: the kernel
+    can read or change any frame's FP values, or use the FP registers, afterwards.
+    The owner traps on its next FP instruction and reloads from its frame.
+*/
+static void KFlushFPU(struct PrivatePPCBase *PowerPCBase)
+{
+    struct TaskPPC *owner = PowerPCBase->pp_FPUOwner;
+
+    if (owner)
+    {
+        FPUOn();
+        KFPUSaveOwner(owner);
+        PowerPCBase->pp_FPUOwner = NULL;
+    }
+}
+
+/* Before user code runs in exception context: it may use FP and read the frame's FP values */
+static void KFPUCallout(struct PrivatePPCBase *PowerPCBase)
+{
+    if (PowerPCBase->pp_LazyFPU)
+    {
+        KFlushFPU(PowerPCBase);
+        FPUOn();
+    }
+}
+
+/* A task leaves for good (ended, crashed, deleted): its registers are worthless */
+static void KFPUDisown(struct PrivatePPCBase *PowerPCBase, struct TaskPPC *task)
+{
+    if (PowerPCBase->pp_FPUOwner == task)
+        PowerPCBase->pp_FPUOwner = NULL;
+}
+
 ULONG CommonExcHandler(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe, struct List* excList)
 {
     struct ExcData* nxtNode;
@@ -379,6 +609,7 @@ ULONG CommonExcHandler(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe
 
                 if (currNode->ed_Flags & EXCF_LARGECONTEXT)
                 {
+                    KFPUCallout(PowerPCBase);   /* the context holds the FPRs, the handler may use FP */
                     status = CallHandler(currNode->ed_Code, currNode->ed_Data, &iframe->if_Context);
                     
                 }
@@ -676,6 +907,7 @@ void TaskCheck(struct PrivatePPCBase* PowerPCBase)
             currTask->tp_Task.tc_SigRecvd &= ~mask;
             currTask->tp_Task.tc_SigExcept &= ~mask;
 
+            KFPUCallout(PowerPCBase);
             ULONG signal = CallHandler(currTask->tp_Task.tc_ExceptCode, (ULONG)currTask->tp_Task.tc_ExceptData, (APTR)mask);
 
             currTask->tp_Task.tc_SigExcept |= signal;
@@ -1429,6 +1661,7 @@ void SwitchPPC(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
         }
         if (currTask->tp_Task.tc_State == TS_REMOVED)
         {
+            KFPUDisown(PowerPCBase, currTask);
             L_AddTailPPC(PowerPCBase, (struct List*)&PowerPCBase->pp_RemovedTasks, (struct Node*)currTask);
             if (currTask->tp_Link.tl_Used)  //a handler's queued signal, off before its memory goes
             {
@@ -1958,6 +2191,7 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
                 case SC_FREEMSG:
                 case SC_SETCACHE:
                 case SC_GETCPUSTATE:
+                case SC_FPUDISOWN:
                 {
                     KSystemCall(PowerPCBase, sc);
                     break;
@@ -2017,7 +2251,22 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
 
         case VEC_FPUNAVAILABLE:
         {
-            CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcFPUn);
+            /*
+                Lazy FPU: a task that is not pp_FPUOwner runs with MSR[FP] clear, and its
+                first FP instruction lands here. The registers become its own (KFPUClaim),
+                FP is set in its frame and the instruction runs again. Anything else (eager
+                mode, no task, FP already on) goes to the handlers as before.
+            */
+            if (PowerPCBase->pp_LazyFPU && PowerPCBase->pp_ThisPPCProc &&
+                !(iframe->if_Context.ec_SRR1 & MSR_FP))
+            {
+                KFPUClaim(PowerPCBase, PowerPCBase->pp_ThisPPCProc);
+                iframe->if_Context.ec_SRR1 |= MSR_FP;
+            }
+            else
+            {
+                CommonExcHandler(PowerPCBase, iframe, (struct List*)&PowerPCBase->pp_ExcFPUn);
+            }
             break;
         }
 
@@ -2076,6 +2325,16 @@ ULONG Exception_Entry(struct PrivatePPCBase * PowerPCBase, struct iframe *iframe
     {
         ResetIdleFrame(PowerPCBase);
     }
+    else if (PowerPCBase->pp_LazyFPU && PowerPCBase->pp_ThisPPCProc != taskAtEntry)
+    {
+        /* a task was switched in: FP stays on only for the owner, see VEC_FPUNAVAILABLE */
+        struct EXCContext *ec = TaskContext(PowerPCBase->pp_ThisPPCProc);
+
+        if (PowerPCBase->pp_ThisPPCProc == PowerPCBase->pp_FPUOwner)
+            ec->ec_SRR1 |= MSR_FP;
+        else
+            ec->ec_SRR1 &= ~MSR_FP;
+    }
 
     /*
         THE I-CACHE (on Emu68: the PPC JIT's translations) IS FLUSHED ONLY WHEN THE
@@ -2106,6 +2365,11 @@ ULONG KSystemCall(struct PrivatePPCBase *PowerPCBase, struct SysCall *sc)
         case SC_GETMSG:
         {
             return (ULONG)KGetMsgFramePPC(PowerPCBase);
+        }
+        case SC_FPUDISOWN:
+        {
+            KFPUDisown(PowerPCBase, (struct TaskPPC *)sc->sc_Arg[0]);
+            break;
         }
         case SC_FREEMSG:
         {
@@ -2191,6 +2455,10 @@ void CommonExcError(struct PrivatePPCBase* PowerPCBase, struct iframe* iframe)
 
     struct TaskPPC* crashTask = PowerPCBase->pp_ThisPPCProc;
     struct PPCCrashInfo* ci = PowerPCBase->pp_CrashInfo;
+
+    /* the report copies the context, FPSCR included */
+    if (PowerPCBase->pp_LazyFPU)
+        KFlushFPU(PowerPCBase);
 
     /*
         One full report at a time. A crash before the m68k has printed the previous
