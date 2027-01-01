@@ -23,6 +23,7 @@
 #include <exec/execbase.h>
 #include <dos/dos.h>
 #include <dos/dostags.h>
+#include <dos/var.h>
 #include <powerpc/powerpc.h>
 #include <powerpc/tasksPPC.h>
 
@@ -526,6 +527,51 @@ void powerpc_proc()
     /* Crash report buffer, filled by the PPC kernel in CommonExcError */
     PowerPCBase->pp_CrashInfo = AllocVec(sizeof(struct PPCCrashInfo), MEMF_PUBLIC | MEMF_CLEAR);
 
+    /* WarpOS 5 software looks for warp.library; the dummy needs no running PPC */
+    InitWarpLibrary(PowerPCBase);
+
+    /*
+        THE PPC IS STARTED ON THE FIRST OPENLIBRARY OF powerpc.library (L_Open, init.c).
+        This process runs as soon as dos.library can be opened, long before the
+        startup-sequence has assigned ENV:, and the settings read below must be fixed
+        before the PPC kernel runs. Until then nothing talks to the PPC: the AddTask and
+        RemTask patches only reach it for tasks with a mirror, and mirrors appear only
+        once a PPC task exists.
+
+        The port was set up in init.c with PA_IGNORE, so openers that came before this
+        point are queued; WaitPort returns at once for them.
+    */
+    {
+        BYTE sigBit = AllocSignal(-1);
+
+        Forbid();
+        PowerPCBase->pp_InitPort.mp_SigBit = sigBit;
+        PowerPCBase->pp_InitPort.mp_SigTask = &self->pr_Task;
+        PowerPCBase->pp_InitPort.mp_Flags = PA_SIGNAL;
+        Permit();
+
+        bug("[PPC.m68k] Waiting for the first OpenLibrary of powerpc.library\n");
+
+        WaitPort(&PowerPCBase->pp_InitPort);
+    }
+
+    /*
+        Settings, read once: changing them needs a reboot. A missing ENV: (an open
+        before the startup-sequence assigned it) gives the defaults; the process
+        has pr_WindowPtr = -1, so no requester appears.
+    */
+    {
+        char value[8];
+
+        if (GetVar((CONST_STRPTR)"powerpc/LazyFPU", (STRPTR)value, sizeof(value), GVF_GLOBAL_ONLY) > 0)
+        {
+            if (value[0] == '1' || value[0] == 'y' || value[0] == 'Y')
+                PowerPCBase->pp_LazyFPU = 1;
+        }
+
+        bug("[PPC.m68k] LazyFPU: %s\n", (ULONG)(PowerPCBase->pp_LazyFPU ? "on" : "off"));
+    }
+
     bug("[PPC.m68k] Ringing on doorbell to wake up PPC...\n");
 
     asm volatile("nop; move.l %0,%1"::"r"(boot),"m"(*(volatile uint32_t *)STARTUP_DOORBELL):"memory","cc");
@@ -548,9 +594,6 @@ void powerpc_proc()
     PowerPCBase->pp_OldNewLoadSeg = SetFunction((struct Library*)DOSBase, _LVONewLoadSeg, (ULONG (*)())L_NewLoadSeg);
     Permit();
 
-    /* WarpOS 5 software looks for warp.library; it appears once the PPC is up */
-    InitWarpLibrary(PowerPCBase);
-
     {
         static const char *name = "Kryten starter";
         const struct TagItem krytenTags[] = {
@@ -562,6 +605,24 @@ void powerpc_proc()
         };
 
         CreateNewProc(krytenTags);
+    }
+
+    /*
+        The PPC is up: let the waiting openers go. Flag and replies in one Forbid
+        section, so an L_Open either sees the flag or has its message replied here.
+    */
+    {
+        struct Message *opener;
+
+        Forbid();
+        PowerPCBase->pp_PPCReady = 1;
+        while ((opener = GetMsg(&PowerPCBase->pp_InitPort)) != NULL)
+            ReplyMsg(opener);
+        PowerPCBase->pp_InitPort.mp_Flags = PA_IGNORE;
+        PowerPCBase->pp_InitPort.mp_SigTask = NULL;
+        Permit();
+
+        FreeSignal(PowerPCBase->pp_InitPort.mp_SigBit);
     }
 
     bug("[PPC.m68k] Entering main loop\n");

@@ -190,7 +190,7 @@ asm volatile(
  [IF_CONTEXT_GPR0]"i"(__builtin_offsetof(struct iframe, if_Context.ec_GPR[0])),
  [IF_CONTEXT_GPR3]"i"(__builtin_offsetof(struct iframe, if_Context.ec_GPR[3])),
  [IF_CONTEXT_GPR4]"i"(__builtin_offsetof(struct iframe, if_Context.ec_GPR[4])),
- [MSR_FLAGS]"i"(MACHINESTATE_RELOCATION|MSR_FP),
+ [MSR_FLAGS]"i"(MACHINESTATE_RELOCATION),     /* MSR_FP: StoreFrame, eager mode only */
  [BASEREG]"i"(SPR_BASEREG),
  [STACK_ALLOC]"i"(STACK_ALLOC_SIZE),
  [NULL_FRAME]"i"(__builtin_offsetof(struct PrivatePPCBase, pp_iFrame))
@@ -243,7 +243,27 @@ asm volatile(
 "       .globl StoreFrame                   \n"
 "StoreFrame:                                \n"
 #if HAVE_FPU
+/*
+    LAZY FPU (ENV:powerpc/LazyFPU): FPRs and FPSCR stay in the registers, they belong
+    to pp_FPUOwner and are exchanged by the FP unavailable exception (kernel.c,
+    KFPUClaim). cr7 says which mode, for the whole routine: CR was saved at 4(r1) by
+    ExceptionEntry. Eager mode switches FP on here, as ExceptionEntry did for every
+    exception before.
+
+    r4 IS THE FRAME AGAIN ON RETURN: ExceptionEntry passes it on to Exception_Entry in
+    r4 (r3 is the base by then). It is used as scratch here and restored from r3,
+    which equals it on entry and is advanced only afterwards.
+*/
+"       mfspr   %%r4, %[BASEREG]            \n"
+"       lbz     %%r4, %[LAZYFPU](%%r4)      \n"
+"       cmpwi   %%cr7, %%r4, 0              \n"
+"       bne     %%cr7, 1f                   \n"
+"       mfmsr   %%r4                        \n"
+"       ori     %%r4, %%r4, %[MSRFP]       \n"
+"       mtmsr   %%r4                        \n"
+"       isync                               \n"
 "       stfd    %%f0,%[IF_CONTEXT_FPR](%%r3)\n"
+"1:     mr      %%r4, %%r3                  \n" // the frame, for Exception_Entry
 #endif
 "       mfsprg0 %%r0                        \n" // SRR0
 "       stwu    %%r0, 4(%%r3)               \n" 
@@ -260,11 +280,16 @@ asm volatile(
 "       mfsprg2 %%r0                        \n" // LR
 "       stwu    %%r0, 4(%%r3)               \n"
 #if HAVE_FPU
+"       bne     %%cr7, 2f                   \n" // lazy: no FPSCR, XER as without FPU
 // f0 was stored at the start of StoreFrame, before mffs overwrites it
 "       mffs    %%f0                        \n" // FPSCR is stored as 64 bit!!!
 "       stfdu   %%f0,4(%%r3)                \n" // Store and advance R3 by 4 bytes
 "       mfxer   %%r0                        \n" // XER
 "       stw     %%r0,0(%%r3)                \n" // r3 points to XER
+"       b       3f                          \n"
+"2:     mfxer   %%r0                        \n" // XER
+"       stwu    %%r0, 4(%%r3)               \n" // Store with skipping FPSCR, r3 points to XER
+"3:                                         \n"
 #else
 "       mfxer   %%r0                        \n" // XER
 "       stwu    %%r0, 4(%%r3)               \n" // Store with skipping FPSCR, r3 points to XER
@@ -300,6 +325,7 @@ asm volatile(
 "       stwu    %%r30, 4(%%r3)              \n"
 "       stwu    %%r31, 4(%%r3)              \n"
 #if HAVE_FPU
+"       bnelr   %%cr7                       \n" // lazy: nothing after the GPRs
 "       stfdu   %%f1,12(%%r3)               \n" // f0 (see above)
 "       stfdu   %%f2,8(%%r3)                \n"
 "       stfdu   %%f3,8(%%r3)                \n"
@@ -484,7 +510,10 @@ asm volatile(
 #endif
 "       blr                                 \n"
 :
-:[IF_CONTEXT_FPR]"i"(__builtin_offsetof(struct iframe, if_Context.ec_FPR[0]))
+:[IF_CONTEXT_FPR]"i"(__builtin_offsetof(struct iframe, if_Context.ec_FPR[0])),
+ [BASEREG]"i"(SPR_BASEREG),
+ [LAZYFPU]"i"(__builtin_offsetof(struct PrivatePPCBase, pp_LazyFPU)),
+ [MSRFP]"i"(MSR_FP)
 );
 }
 
@@ -495,6 +524,13 @@ asm volatile(
 */
 "       .globl LoadFrame                            \n"
 "LoadFrame:                                         \n"
+#if HAVE_FPU
+/* Lazy FPU: the FP registers are left as they are (StoreFrame). cr7 holds the mode;
+   ExceptionExit loads CR from the frame afterwards. */
+"       mfspr   %%r3, %[BASEREG]                    \n"
+"       lbz     %%r3, %[LAZYFPU](%%r3)              \n"
+"       cmpwi   %%cr7, %%r3, 0                      \n"
+#endif
 "       lwzu    %%r3,4(%%r31)                       \n"
 "       mtsprg0 %%r3                                \n"
 "       lwzu    %%r3,4(%%r31)                       \n"
@@ -510,8 +546,10 @@ asm volatile(
 "       lwzu    %%r3,4(%%r31)                       \n"
 "       mtxer   %%r3                                \n"
 #if HAVE_FPU
+"       bne     %%cr7, 1f                           \n"
 "       lfd     %%f0,0(%%r31)                       \n"
 "       mtfsf   0xff,%%f0                           \n"
+"1:                                                 \n"
 #endif
 "       lwzu    %%r2,16(%%r31)                      \n" // skip r0-r1, is loaded seperately
 "       lwzu    %%r4,8(%%r31)                       \n" // skip r3, is loaded seperately
@@ -543,6 +581,7 @@ asm volatile(
 "       lwzu    %%r30,4(%%r31)                      \n"
 "       lwzu    %%r0,4(%%r31)                       \n" // temp store r31 in r0
 #if HAVE_FPU
+"       bne     %%cr7, 2f                           \n" // lazy: r31 is not needed any more
 "       lfdu    %%f0,4(%%r31)                       \n"
 "       lfdu    %%f1,8(%%r31)                       \n"
 "       lfdu    %%f2,8(%%r31)                       \n"
@@ -742,7 +781,11 @@ asm volatile(
         mtsr    15,r3
         isync
 #endif
+"2:                                                 \n"
 "       mr      %%r31, %%r0                         \n"
 "       blr                                         \n"
-::);
+:
+:[BASEREG]"i"(SPR_BASEREG),
+ [LAZYFPU]"i"(__builtin_offsetof(struct PrivatePPCBase, pp_LazyFPU))
+);
 }

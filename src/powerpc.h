@@ -28,8 +28,15 @@
 #include "msgframe.h"
 
 #define PPC_PRIORITY     0
-#define PPC_VERSION      17
-#define PPC_REVISION     15
+
+/*
+    PPC_VERSION and PPC_REVISION come from project(powerpc VERSION major.minor) in
+    CMakeLists.txt, like the $VER string (cmake/verstring.cmake). Only the m68k side
+    uses them (RomTag, lib_Version, lib_Revision); the PPC ROM is built without.
+*/
+#if defined(__mc68000__) && (!defined(PPC_VERSION) || !defined(PPC_REVISION))
+#error "PPC_VERSION and PPC_REVISION must be set by the build (CMakeLists.txt)"
+#endif
 
 /* Crash report, written by the PPC kernel, printed and released by the m68k side */
 struct PPCCrashInfo {
@@ -149,7 +156,34 @@ struct PrivatePPCBase {
 
     /* Set by the LoadSeg/NewLoadSeg patches, cleared by Exception_Entry, which flushes */
     volatile UBYTE      pp_ICacheFlush68K;
+
+    /*
+        Deferred start of the PPC (process.c, powerpc_proc): the first L_Open queues a
+        message here and waits for the reply. The port is set up in init.c with
+        PA_IGNORE, so messages queued before the library process takes it over are
+        kept. pp_PPCReady is set, under Forbid, once the PPC kernel is up.
+    */
+    struct MsgPort      pp_InitPort;
+    volatile UBYTE      pp_PPCReady;
+
+    /*
+        ENV:powerpc/LazyFPU, read once before the PPC starts; never changes afterwards.
+        0: FP registers saved and loaded on every exception (as before).
+        1: tasks run with MSR[FP] clear after a switch, FP state follows on first use.
+    */
+    UBYTE               pp_LazyFPU;
+    UBYTE               pp_PadLazy;
+
+    /*
+        Lazy FPU (pp_LazyFPU): the task whose values are in the FP registers, or NULL
+        when they belong to no task. Only the kernel changes it, in exception context
+        (kernel.c: KFPUClaim, KFlushFPU, KFPUDisown). Only the owner may run with
+        MSR[FP] set; every other task traps on its first FP instruction.
+    */
+    struct TaskPPC*     pp_FPUOwner;
 };
+
+_Static_assert(offsetof(struct PrivatePPCBase, pp_FPUOwner) % 4 == 0, "pp_FPUOwner word-aligned");
 
 _Static_assert(sizeof(struct MFSide) <= 64, "MFSide fits one line");
 _Static_assert(offsetof(struct PrivatePPCBase, pp_SidePPC) -

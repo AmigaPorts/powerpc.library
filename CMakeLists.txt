@@ -6,7 +6,7 @@
 # with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 cmake_minimum_required(VERSION 3.14.0)
-project(powerpc VERSION 17.16)
+project(powerpc VERSION 20.0)
 
 include(cmake/bin2h.cmake)
 include(cmake/verstring.cmake)
@@ -71,6 +71,7 @@ add_executable(powerpc.library
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_dependencies(powerpc.library build_ppc)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/ppc_rom.h DESTINATION .)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/ppc_rom.h DESTINATION src/boards/)
 endif()
 
 if(EMU68_BOARD_RESIDENTS)
@@ -84,6 +85,8 @@ target_compile_options(powerpc.library PRIVATE -Os -m68040 -fomit-frame-pointer)
 target_compile_definitions(powerpc.library PRIVATE 
     VERSION_STRING="${VERSTRING}"
     GIT_HASH=0x${GIT_HASH}
+    PPC_VERSION=${PROJECT_VERSION_MAJOR}
+    PPC_REVISION=${PROJECT_VERSION_MINOR}
 )
 target_include_directories(powerpc.library PRIVATE include)
 target_link_libraries(powerpc.library devicetree amiga)
@@ -92,3 +95,4 @@ set_target_properties(powerpc.library PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SO
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/.git/index)
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/powerpc.library.h DESTINATION .)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/powerpc.library DESTINATION modules/)

@@ -72,9 +72,39 @@ struct Library * L_Open(REGARG(struct PPCBase * PowerPCBase, "a6"))
 {
     if (PowerPCBase)
     {
+        struct PrivatePPCBase *PrivPPCBase = (struct PrivatePPCBase*)PowerPCBase;
         struct ExecBase *SysBase = PowerPCBase->PPC_SysLib;
         struct Task *thisTask = SysBase->ThisTask;
-        
+
+        /*
+            THE PPC IS STARTED ON THE FIRST OPEN, NOT AT BOOT (process.c, powerpc_proc):
+            ENV: exists only once the startup-sequence has assigned it, and settings
+            like ENV:powerpc/LazyFPU must be known before the PPC kernel runs.
+
+            Exec calls this vector under Forbid. The flag is tested and the message
+            queued in that one Forbid section, and the library process sets the flag
+            and replies to all queued messages in one Forbid section too, so no opener
+            is missed. WaitPort breaks the Forbid, as any library waiting in its open
+            vector does; exec restores it when this task runs again.
+        */
+        if (!PrivPPCBase->pp_PPCReady)
+        {
+            struct MsgPort *reply = CreateMsgPort();
+            struct Message msg;
+
+            if (reply == NULL)
+                return NULL;
+
+            msg.mn_Node.ln_Type = NT_MESSAGE;
+            msg.mn_Length = sizeof(msg);
+            msg.mn_ReplyPort = reply;
+
+            PutMsg(&PrivPPCBase->pp_InitPort, &msg);
+            WaitPort(reply);
+            GetMsg(reply);
+            DeleteMsgPort(reply);
+        }
+
         thisTask->tc_Flags |= TF_PPC;
 
         PowerPCBase->PPC_LibNode.lib_OpenCnt++;
@@ -356,6 +386,15 @@ APTR Init(REGARG(struct ExecBase *SysBase, "a6"))
         inter->is_Node.ln_Name = "PowerPC Interrupt";
 
         AddIntServer(INTB_PORTS, inter);
+
+        /* Openers queue here until the library process has started the PPC (L_Open) */
+        PPCBase->pp_InitPort.mp_Node.ln_Type = NT_MSGPORT;
+        PPCBase->pp_InitPort.mp_Node.ln_Name = NULL;
+        PPCBase->pp_InitPort.mp_Flags = PA_IGNORE;
+        PPCBase->pp_InitPort.mp_SigTask = NULL;
+        NewMinList((struct MinList *)&PPCBase->pp_InitPort.mp_MsgList);
+        PPCBase->pp_PPCReady = 0;
+        PPCBase->pp_LazyFPU = 0;
 
         /*
             powerpc.library on Emu68 is in rom, SegList = 0 in that case
